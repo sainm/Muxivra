@@ -14,7 +14,13 @@ python tests/smoke.py target/release/muxivra
 python tests/phase_smoke.py target/release/muxivra
 ```
 
-On Windows use target/release/muxivra.exe. The fixture suite exercises 501
+On Windows use `target/release/muxivra.exe` and run
+`python tests/windows_cleanup.py target/release/muxivra.exe`. This test checks
+that closing an active MCP session or terminating the gateway releases the
+local fixture process tree and inherited gateway log handles. The Windows
+test requires a real Windows runner.
+
+The fixture suite exercises 501
 tools (pagination, searchable exposure, direct/hybrid policy), two independent
 downstream sessions, stdio and authenticated Streamable HTTP upstreams,
 HTTP and stdio downstreams, active and periodic health, tool inventory,
@@ -69,7 +75,10 @@ trusted administrator data; do not expose management to remote/untrusted users.
 
 ## Release criterion
 
-Both OS jobs and the prototype browser test pass; the exact Cargo.lock is
-committed, package checksums match, and the real-client checks above are signed
-off by the deployment owner. Tag only the accepted commit. The workflow
-publishes Windows/Linux ZIPs and SHA-256 sidecars for v* tags.
+Both OS jobs and the prototype browser test must pass before the
+publication job runs. CI verifies each ZIP against its SHA-256 sidecar and
+runs integration tests against the extracted executable, including the
+Windows-only process-tree test. The exact Cargo.lock must be committed,
+and the real-client checks above still require deployment-owner sign-off.
+Tag only the accepted commit. The workflow publishes Windows/Linux ZIPs and
+SHA-256 sidecars for v* tags.

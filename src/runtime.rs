@@ -174,6 +174,18 @@ impl Sessions {
     pub fn remove(&self, id: u64) { self.0.lock().unwrap_or_else(|e| e.into_inner()).1.remove(&id); self.1.lock().unwrap_or_else(|e| e.into_inner()).remove(&id); }
     pub fn get(&self, id: u64) -> Option<SessionStatus> { self.0.lock().unwrap_or_else(|e| e.into_inner()).1.get(&id).cloned() }
     pub fn all(&self) -> Vec<SessionStatus> { self.0.lock().unwrap_or_else(|e| e.into_inner()).1.values().cloned().collect() }
+    /// Serialize a single nonblocking dispatch poll with policy replacement.
+    /// The callback must not await, block, or re-enter Sessions.
+    pub fn if_current<T>(&self, id: u64, expected: u64, action: impl FnOnce() -> T) -> Option<T> {
+        let state = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let session = state.1.get(&id)?;
+        (session.policy_version == expected).then(action)
+    }
+    /// Compatibility sessions do not fence results on phase transitions.
+    pub fn may_deliver_result(&self, id: u64, phase: u64) -> bool {
+        let state = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        state.1.get(&id).is_some_and(|s| !s.strict || s.policy_version == phase)
+    }
     pub fn replace_policy(&self, id: u64, expected: Option<u64>, policy: SessionPolicy, binding: Option<PhaseBinding>) -> Result<u64, PolicyError> {
         let mut s = self.0.lock().unwrap_or_else(|e| e.into_inner());
         let entry = s.1.get_mut(&id).ok_or(PolicyError::NoSession)?;
@@ -240,6 +252,26 @@ mod phase_tests {
         review.tool_grants.clear();
         assert_eq!(sessions.replace_policy(id, Some(1), SessionPolicy::default(), Some(review)), Ok(2));
         assert!(!sessions.get(id).unwrap().allows_tool("assigned", "read_case", "new-name"));
+    }
+
+    #[test]
+    fn dispatch_admission_and_policy_transition_share_the_same_boundary() {
+        let sessions = Sessions::default();
+        let id = sessions.register_with_policy(true);
+        assert_eq!(sessions.replace_policy(id, Some(0), SessionPolicy::default(), Some(binding("task", "execute"))), Ok(1));
+
+        // A pending queue poll has not admitted the operation. The callback
+        // runs under the same lock used by policy replacement, then yields.
+        let first = sessions.if_current(id, 1, || {
+            assert!(matches!(sessions.0.try_lock(), Err(std::sync::TryLockError::WouldBlock)));
+            std::task::Poll::<()>::Pending
+        });
+        assert_eq!(first, Some(std::task::Poll::Pending));
+        assert_eq!(sessions.replace_policy(id, Some(1), SessionPolicy::default(), Some(binding("task", "review"))), Ok(2));
+        assert_eq!(sessions.if_current(id, 1, || panic!("an old request reached queue admission")), None::<()>);
+        assert!(!sessions.may_deliver_result(id, 1));
+        assert_eq!(sessions.if_current(id, 2, || "admitted"), Some("admitted"));
+        assert!(sessions.may_deliver_result(id, 2));
     }
 
     #[test]

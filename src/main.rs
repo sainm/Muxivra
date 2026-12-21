@@ -30,6 +30,8 @@ async fn main() -> Result<()> {
     let store = Arc::new(ConfigStore::load(&args.config)?);
     let snapshot = store.snapshot();
     let token = std::env::var(&snapshot.config.gateway.management_token_env).ok().filter(|s| !s.is_empty());
+    ensure!(!snapshot.config.gateway.default_session_deny || token.is_some(),
+        "strict phase mode requires the management bearer token environment variable");
     if let Some(value) = &token { ensure!(value.len() >= 24, "management bearer token must contain at least 24 characters"); }
     else { tracing::warn!("management API disabled: set the configured token environment variable"); }
     let app = management::router(Management::new(store.clone(), token));

@@ -13,7 +13,12 @@ out.mkdir(exist_ok=True)
 archive = out / f"muxivra-{name}.zip"
 with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as z:
     z.write(binary, binary.name)
-    for path in ["README.md","configs/gateway.example.yaml","docs/API.md","docs/ARCHITECTURE.md","docs/openapi.yaml","docs/ACCEPTANCE.md"]:
+    for path in [
+        "README.md", "configs/gateway.example.yaml", "docs/API.md",
+        "docs/ARCHITECTURE.md", "docs/openapi.yaml", "docs/ACCEPTANCE.md",
+        "docs/USER_GUIDE.ja.md", "docs/OPERATIONS_RUNBOOK.ja.md",
+        "docs/DETAILED_ARCHITECTURE.ja.md",
+    ]:
         z.write(root/path, path)
 (out / (archive.name + ".sha256")).write_text(hashlib.sha256(archive.read_bytes()).hexdigest()+"  "+archive.name+"\n",encoding="ascii")
 print(archive)

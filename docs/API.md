@@ -174,7 +174,10 @@ or upstream response body.
 HTTP defaults to a separate `MUXIVRA_DATA_TOKEN` (24+ characters). Existing
 unauthenticated loopback deployments must explicitly set both
 `data_token_env: null` and `allow_unauthenticated_local: true`.
-Stdio does not require a data-plane token.
+Stdio does not require a data-plane token. The HTTP data bearer is shared
+across this local gateway and does not authenticate separate principals. Only
+share it within one trusted deployment; a phase binding narrows operations, not
+who can use a transport session.
 
 `GET /api/v1/sessions` returns gateway session IDs, `policy_version`,
 `strict`, optional `binding` and `policy`, and last-observed upstream
@@ -192,8 +195,9 @@ a compatibility session, an alias-based restriction still works:
 ```
 
 For task/phase isolation set `gateway.default_session_deny: true` and restart
-Muxivra before starting client sessions. HTTP frontends then require a data
-bearer. A new session starts at version 0 with no backend access. Have a
+Muxivra before starting client sessions. Strict mode requires the administrator
+bearer at startup; HTTP frontends additionally require the separate data bearer.
+A new session starts at version 0 with no backend access. Have a
 trusted application bind the session via the admin API before dispatching work:
 
 ```json
@@ -224,11 +228,16 @@ The response includes the new `policy_version`; use it for the next phase.
 Compatibility clients may also pass an expected version. Open a new session
 for each task. Use an empty `upstreams` array to revoke all access.
 
-An operation queued under the old phase is checked again at dispatch and
-rejected if the policy version changed. Already dispatched operations are
-not undone; verify outcomes before retrying an uncertain operation. Retained
-result pages from an earlier strict phase are not accessible after a phase
-change. Global policy changes take effect for subsequent requests without
+The gateway serializes admission to the upstream SDK queue with phase
+updates. An old request not yet admitted is rejected, even if the next phase
+grants the same tool. Once admitted, a request is in flight: a phase update
+does not undo it or guarantee when the remote server receives it. A successful
+strict-mode result is gated again on the active phase before publication.
+When the phase has moved on, tool output is withheld with an explicit
+potentially-executed message; resource and prompt output is also withheld.
+Previously retained pages cannot be read in a new strict phase. Do not
+automatically retry a call whose outcome is unknown. Global policy changes
+take effect for subsequent requests without
 dropping unchanged connections. Transport replacement, stop and restart
 revoke the old generation.
 
@@ -264,3 +273,20 @@ subsequent operation; a stateful connection requires an explicit new session
 rather than losing upstream state silently. External bearer tokens are read
 when connecting. A transport failure or timeout can invalidate an opted-in
 stateless connection, but the failed request is never replayed.
+
+For dispatched upstream operations, the gateway reports a sanitized
+`failure_kind` in a tool result's `structuredContent` (with `isError` set)
+or in JSON-RPC error `data` for resource/prompt calls:
+
+| Value | Meaning |
+|---|---|
+| `upstream_rejected` | The upstream returned an explicit JSON-RPC error. It does not invalidate an otherwise live connection. |
+| `upstream_session_expired` | The HTTP session expired. Stateful upstreams require a fresh client session; a later stateless request can reconnect after backoff. |
+| `upstream_transport_failed` | The transport failed. The operation's outcome may be unknown. |
+| `upstream_timeout` | The gateway or SDK timed out waiting. The operation's outcome may be unknown. |
+| `upstream_protocol_failed` | The upstream response did not satisfy the expected protocol. The operation's outcome may be unknown. |
+
+Raw upstream error text and data are not forwarded. These classifications are
+not instructions to retry a business write. Catalog refresh can also discover
+session expiry; it invalidates the old connection, but does not retry the
+operation that encountered expiry.

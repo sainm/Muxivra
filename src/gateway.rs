@@ -6,15 +6,19 @@ use crate::{
 };
 use futures::{stream, StreamExt};
 use rmcp::{
-    ErrorData as McpError, RoleServer, ServerHandler,
+    ErrorData as McpError, RoleClient, RoleServer, ServerHandler, ServiceError,
     model::{CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, JsonObject,
         ListToolsResult, PaginatedRequestParams, ProtocolVersion, ServerCapabilities, ServerConfig as McpServerConfig,
-        ListResourcesResult, ReadResourceRequestParams, ReadResourceResult, ReadResourceResponse, ListPromptsResult, GetPromptRequestParams, GetPromptResponse},
-    service::{RequestContext, Peer},
+        ListResourcesResult, ReadResourceRequest, ReadResourceRequestParams, ReadResourceResult, ReadResourceResponse,
+        ListPromptsResult, GetPromptRequest, GetPromptRequestParams, GetPromptResponse, ClientRequest,
+        ServerResult, CallToolRequest, ClientNotification, MetaObject, CancelledNotification, CancelledNotificationParam, RequestId},
+    service::{RequestContext, Peer, PeerRequestOptions},
 };
 use serde_json::{Value, json};
-use std::{borrow::Cow, collections::{BTreeMap, BTreeSet}, sync::Arc, time::{Duration, Instant}};
+use std::{future::{Future, poll_fn}, task::Poll, borrow::Cow, collections::{BTreeMap, BTreeSet}, sync::Arc, time::{Duration, Instant}};
 use tokio::{sync::Mutex, time::timeout};
+
+const STALE_TOOL_RESULT: &str = "Session policy changed after dispatch; result withheld. The operation may have executed; do not retry automatically.";
 
 #[derive(Default)]
 struct Session {
@@ -44,6 +48,24 @@ pub struct Gateway {
     results: Mutex<std::collections::VecDeque<(u64, catalog::Entry, String, u64)>>,
     next_result: std::sync::atomic::AtomicU64,
 }
+/// The SDK's low-level enqueue returns before the reply. Keep its cancellation
+/// behavior when the gateway timeout, shutdown or caller drops the wait.
+struct PendingDispatch<'a> {
+    peer: &'a Peer<RoleClient>,
+    id: Option<RequestId>,
+}
+impl Drop for PendingDispatch<'_> {
+    fn drop(&mut self) {
+        let Some(id) = self.id.take() else { return };
+        let peer = self.peer.clone();
+        let notification = ClientNotification::CancelledNotification(CancelledNotification::new(
+            CancelledNotificationParam::new(Some(id), Some("request abandoned by the gateway".into())),
+        ));
+        tokio::spawn(async move {
+            let _ = timeout(Duration::from_secs(2), peer.send_notification(notification)).await;
+        });
+    }
+}
 impl Gateway {
     pub fn new(store: Arc<ConfigStore>) -> Self { let snapshot = store.snapshot(); let id = store.sessions.register_with_policy(snapshot.config.gateway.default_session_deny); Self { snapshot, store, session: Mutex::new(Session::default()), id, results: Default::default(), next_result: Default::default() } }
 
@@ -57,6 +79,55 @@ impl Gateway {
     fn current_phase(&self, expected: u64) -> Result<crate::runtime::SessionStatus, McpError> {
         self.store.sessions.get(self.id).filter(|s| s.policy_version == expected)
             .ok_or_else(|| Self::invalid("Session policy changed; no operation was dispatched by this request"))
+    }
+    async fn dispatch(
+        &self, phase: u64, client: &BackendClient, request: ClientRequest,
+    ) -> Result<Result<ServerResult, ServiceError>, McpError> {
+        // Poll only the SDK's queue admission, never the upstream reply, while
+        // holding the same lock that advances policy. A full queue yields and
+        // admission is checked again on its next poll.
+        let peer = client.peer();
+        let mut enqueue = std::pin::pin!(
+            peer.send_request_with_option(request, PeerRequestOptions::no_options())
+        );
+        let admitted = poll_fn(|cx| match self.store.sessions.if_current(
+            self.id, phase, || enqueue.as_mut().poll(cx),
+        ) {
+            Some(Poll::Ready(handle)) => Poll::Ready(Ok(handle)),
+            Some(Poll::Pending) => Poll::Pending,
+            None => Poll::Ready(Err(Self::invalid("Session policy changed; no operation was admitted"))),
+        }).await?;
+        let handle = match admitted { Ok(handle) => handle, Err(err) => return Ok(Err(err)) };
+        let mut pending = PendingDispatch { peer, id: Some(handle.id.clone()) };
+        let result = handle.await_response().await;
+        pending.id = None;
+        Ok(result)
+    }
+
+    // Keep call_tool_once's completed-result compatibility while using the
+    // lower-level two-step SDK request API for atomic admission.
+    fn tool_result(value: ServerResult) -> Option<CallToolResult> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct MetaOnly { #[serde(rename = "_meta")] meta: MetaObject }
+        let (result_type, meta) = match value {
+            ServerResult::CallToolResult(result) => return Some(result),
+            ServerResult::EmptyResult(_) => (None, None),
+            ServerResult::TaskAckResult(ack) => (Some(ack.result_type), ack.meta),
+            ServerResult::CustomResult(custom) => {
+                let result = serde_json::from_value::<MetaOnly>(custom.0).ok()?;
+                (None, Some(result.meta))
+            }
+            _ => return None,
+        };
+        let mut result = CallToolResult::default();
+        result.result_type = result_type;
+        result.meta = meta;
+        Some(result)
+    }
+
+    fn stale_result(&self, phase: u64) -> bool {
+        !self.store.sessions.may_deliver_result(self.id, phase)
     }
     fn policy_allows(&self, backend: &str, kind: &str, name: &str) -> bool {
         self.store.sessions.get(self.id).is_some_and(|s| s.allows_backend(backend) && s.policy.as_ref().is_none_or(|p| {
@@ -217,7 +288,18 @@ impl Gateway {
                     self.catalog_refresh_failed(session, &server.name, "catalog_conflict");
                 }
             }
-            _ => self.catalog_refresh_failed(session, &server.name, "catalog_refresh_failed"),
+            other => {
+                let failure = match other {
+                    Ok(Err(error)) => backend::classify_failure(error.as_ref()),
+                    Err(_) => backend::Failure::Timeout,
+                    // A generation can be stopped while listing is in flight.
+                    Ok(Ok(_)) => backend::Failure::Protocol,
+                };
+                self.catalog_refresh_failed(session, &server.name, "catalog_refresh_failed");
+                if failure.needs_new_connection(server.reconnect_stateless) {
+                    Self::invalidate_connection_locked(session, &server.name);
+                }
+            }
         }
     }
     async fn refresh_if_stale(&self, session: &mut Session, peer: Peer<RoleServer>) {
@@ -234,8 +316,12 @@ impl Gateway {
                 if expired || !Self::catalog_current(session, &server.name) {
                     tasks.push((server.clone(),client.clone()));
                 }
-            } else if full {
-                if !session.catalog_epochs.contains_key(&server.name)
+            } else {
+                let retry_ready = session.failures.get(&server.name).is_some_and(|(when, attempts)| {
+                    server.reconnect_stateless && when.elapsed() >= Duration::from_secs(2u64.pow((*attempts).min(6)))
+                });
+                if !full && !retry_ready { continue; }
+                if !retry_ready && !session.catalog_epochs.contains_key(&server.name)
                     && let Some(tools) = current.health.cached_tools(&server.name)
                 {
                     if Self::add_inventory(session,server,tools).is_err() {
@@ -245,14 +331,13 @@ impl Gateway {
                     }
                     continue;
                 }
-                let retry = session.failures.get(&server.name).is_none_or(|(when,attempts)| server.reconnect_stateless && when.elapsed() >= Duration::from_secs(2u64.pow((*attempts).min(6))));
-                if retry {
+                if retry_ready || !session.failures.contains_key(&server.name) {
                     self.store.sessions.backend(self.id,&server.name,"connecting");
                     missing.push((server.clone(),self.snapshot.generations[&server.name].0.clone()));
                 }
             }
         }
-        if !full && tasks.is_empty() { return; }
+        if !full && tasks.is_empty() && missing.is_empty() { return; }
         let limit = current.config.connect_timeout();
         let mut discovered = stream::iter(missing).map(|(server,token)| {
             let peer = peer.clone();
@@ -307,19 +392,36 @@ impl Gateway {
     }
 
     async fn invalidate_connection(
-        &self, name: &str, client: &Arc<BackendClient>, token: &tokio_util::sync::CancellationToken,
+        &self, name: &str, client: &Arc<BackendClient>,
     ) {
         let mut state = self.session.lock().await;
         if state.clients.get(name).is_some_and(|c| Arc::ptr_eq(c, client)) {
-            // Start backoff when the failure is observed, not when another
-            // request happens to prune the cancelled connection.
-            state.failures.entry(name.into()).or_insert((Instant::now(), 1));
+            debug_assert!(state.connection_tokens.contains_key(name));
+            Self::invalidate_connection_locked(&mut state, name);
+        }
+    }
+
+    fn invalidate_connection_locked(state: &mut Session, name: &str) {
+        // Start backoff when the failure is observed, not when another
+        // request happens to prune the cancelled connection.
+        state.failures.entry(name.into()).or_insert((Instant::now(), 1));
+        if let Some(token) = state.connection_tokens.get(name) {
             token.cancel();
         }
     }
 
     fn error(message: impl Into<String>) -> CallToolResponse {
         CallToolResult::error(vec![ContentBlock::text(message.into())]).into()
+    }
+
+    fn upstream_tool_error(failure: backend::Failure, reconnect_stateless: bool) -> CallToolResponse {
+        let mut result = CallToolResult::error(vec![ContentBlock::text(failure.summary(reconnect_stateless))]);
+        result.structured_content = Some(json!({"failure_kind": failure.kind()}));
+        result.into()
+    }
+
+    fn upstream_request_error(failure: backend::Failure, reconnect_stateless: bool) -> McpError {
+        McpError::internal_error(failure.summary(reconnect_stateless), Some(json!({"failure_kind": failure.kind()})))
     }
     fn invalid(message: impl Into<String>) -> McpError { McpError::invalid_params(message.into(), None) }
 
@@ -375,23 +477,38 @@ impl Gateway {
             return Err(Self::invalid("Tool arguments are not authorized for this task phase"));
         }
         self.current_phase(phase)?;
-        let request = CallToolRequestParams::new(entry.original.clone()).with_arguments(args);
+        let request = ClientRequest::CallToolRequest(CallToolRequest::new(
+            CallToolRequestParams::new(entry.original.clone()).with_arguments(args),
+        ));
         let start = Instant::now();
         let generation = &self.snapshot.generations[&server.name].0;
         let result = tokio::select! {
             _ = connection_token.cancelled() => return Ok(Self::error("Backend connection closed; execution outcome may be unknown.")),
             _ = generation.cancelled() => return Ok(Self::error("Backend stopped or restarted; open a new session. Execution outcome may be unknown.")),
             _ = context.ct.cancelled() => return Ok(Self::error("Cancelled; the backend may already have executed the operation. Do not automatically retry.")),
-            result = timeout(current.config.call_timeout(), client.call_tool_once(request)) => result,
+            result = timeout(current.config.call_timeout(), self.dispatch(phase, &client, request)) => match result { Ok(result) => Ok(result?), Err(err) => Err(err) },
         };
         match result {
-            Ok(Ok(CallToolResponse::Complete(value))) => {
+            Ok(Ok(response)) => {
+                let Some(value) = Self::tool_result(response) else {
+                    return Ok(Self::error(if self.stale_result(phase) {
+                        STALE_TOOL_RESULT
+                    } else {
+                        "Unexpected backend response or unsupported task/interactive continuation"
+                    }));
+                };
                 self.store.sessions.backend(self.id,&server.name,"connected");
                 self.store.audit.record("tool_call", Some(&server.name), if value.is_error.unwrap_or(false) { "tool_error" } else { "ok" });
                 tracing::info!(tool = name, backend = %server.name, elapsed_ms = start.elapsed().as_millis() as u64,
                     is_error = value.is_error.unwrap_or(false), "tool call completed");
+                if self.stale_result(phase) {
+                    return Ok(Self::error(STALE_TOOL_RESULT));
+                }
                 // Full results are retained only in this session and never replay the upstream operation.
                 let serialized = serde_json::to_string(&value).map_err(|_| McpError::internal_error("Result encoding failed",None))?;
+                if self.stale_result(phase) {
+                    return Ok(Self::error(STALE_TOOL_RESULT));
+                }
                 if serialized.len() <= 32768 { return Ok(value.into()); }
                 if current.config.exposure.mode == ExposureMode::Direct { return Ok(Self::error("Backend completed but result exceeds 32 KiB; direct mode does not support result paging. Do not repeat a potentially mutating operation.")); }
                 if serialized.len() > 4 * 1024 * 1024 {
@@ -400,37 +517,36 @@ impl Gateway {
                 let id = self.next_result.fetch_add(1,std::sync::atomic::Ordering::Relaxed)+1;
                 let bytes = serialized.len();
                 let mut saved = self.results.lock().await;
+                if self.stale_result(phase) {
+                    return Ok(Self::error(STALE_TOOL_RESULT));
+                }
                 while saved.len() >= 8 || saved.iter().map(|(_,_,v,_)| v.len()).sum::<usize>() + bytes > 8 * 1024 * 1024 { saved.pop_front(); }
                 saved.push_back((id,entry,serialized,phase));
                 let mut retained = CallToolResult::structured(json!({"result_id":id,"bytes":bytes,"upstream_is_error":value.is_error.unwrap_or(false),"message":"Result retained in this session; call get_tool with result_id and offset to read JSON pages. Do not re-execute."}));
                 retained.is_error = value.is_error;
                 Ok(retained.into())
             }
-            Ok(Ok(_)) => Ok(Self::error("Backend requires task or interactive continuation; not supported by this gateway version")),
             Ok(Err(err)) => {
-                let expired = backend::session_expired(&err);
-                if server.reconnect_stateless || expired {
-                    self.invalidate_connection(&server.name, &client, &connection_token).await;
+                let failure = backend::classify_failure(&err);
+                if failure.needs_new_connection(server.reconnect_stateless) {
+                    self.invalidate_connection(&server.name, &client).await;
                 }
+                let expired = failure == backend::Failure::Expired;
                 if client.is_closed() || expired {
                     self.store.sessions.backend(self.id,&server.name,if expired {"upstream_session_expired"} else {"closed"});
                 }
-                self.store.audit.record("tool_call", Some(&server.name), "failed");
+                self.store.audit.record("tool_call", Some(&server.name), if failure == backend::Failure::Rejected { "tool_error" } else { "failed" });
                 tracing::warn!(tool = name, backend = %server.name, "tool call failed");
-                Ok(Self::error(if expired && !server.reconnect_stateless {
-                    "Stateful upstream session expired; open a new gateway session. The call was not replayed."
-                } else {
-                    "Backend call failed. Execution outcome may be unknown; verify before retrying."
-                }))
+                Ok(Self::upstream_tool_error(failure, server.reconnect_stateless))
             }
             Err(_) => {
                 if server.reconnect_stateless {
-                    self.invalidate_connection(&server.name, &client, &connection_token).await;
+                    self.invalidate_connection(&server.name, &client).await;
                 }
                 self.store.sessions.backend(self.id,&server.name,"call_timeout");
                 self.store.audit.record("tool_call", Some(&server.name), "timeout");
                 tracing::warn!(tool = name, backend = %server.name, "tool call timed out");
-                Ok(Self::error("Backend timeout. Execution outcome may be unknown; verify before retrying."))
+                Ok(Self::upstream_tool_error(backend::Failure::Timeout, server.reconnect_stateless))
             }
         }
     }
@@ -503,7 +619,9 @@ impl ServerHandler for Gateway {
                         if offset > data.len() || !data.is_char_boundary(offset) { return Err(Self::invalid("Invalid byte offset")); }
                         let mut end = (offset + 8192).min(data.len());
                         while !data.is_char_boundary(end) { end -= 1; }
-                        return Ok(CallToolResult::structured(json!({"result_id":id,"offset":offset,"next_offset":if end<data.len(){Some(end)}else{None},"json_chunk":&data[offset..end],"tool":entry.tool.name})).into());
+                        let page = CallToolResult::structured(json!({"result_id":id,"offset":offset,"next_offset":if end<data.len(){Some(end)}else{None},"json_chunk":&data[offset..end],"tool":entry.tool.name}));
+                        self.current_phase(phase)?;
+                        return Ok(page.into());
                     }
                     let target = args.get("name").and_then(Value::as_str).unwrap_or_default();
                     let entry = state.catalog.get(target).filter(|e| self.permitted_now(e)).ok_or_else(|| Self::invalid("Unknown or unauthorized tool"))?;
@@ -541,13 +659,24 @@ impl ServerHandler for Gateway {
             if !self.active(&server.name) || !server.allowed_resources.iter().any(|r| self.policy_allows(&server.name,"resource",&resource_alias(&server.name,r))) { continue; }
             let Some(client) = self.connect_backend(&mut state,server,context.peer.clone()).await else { continue };
             self.current_phase(phase)?;
-            if let Ok(Ok(resources)) = timeout(self.snapshot.config.connect_timeout(), client.list_all_resources()).await {
-                for mut r in resources {
-                    if !server.allowed_resources.contains(&r.uri) || !self.policy_allows(&server.name,"resource",&resource_alias(&server.name,&r.uri)) { continue; }
-                    r.uri = resource_alias(&server.name, &r.uri);
-                    r.icons = None; r.meta = None;
-                    items.push(r);
+            let resources = match timeout(self.snapshot.config.connect_timeout(), client.list_all_resources()).await {
+                Ok(Ok(resources)) => resources,
+                result => {
+                    let failure = match result {
+                        Ok(Err(error)) => backend::classify_failure(&error),
+                        _ => backend::Failure::Timeout,
+                    };
+                    if failure.needs_new_connection(server.reconnect_stateless) {
+                        Self::invalidate_connection_locked(&mut state, &server.name);
+                    }
+                    continue;
                 }
+            };
+            for mut r in resources {
+                if !server.allowed_resources.contains(&r.uri) || !self.policy_allows(&server.name,"resource",&resource_alias(&server.name,&r.uri)) { continue; }
+                r.uri = resource_alias(&server.name, &r.uri);
+                r.icons = None; r.meta = None;
+                items.push(r);
             }
         }
         self.current_phase(phase)?;
@@ -580,21 +709,24 @@ impl ServerHandler for Gateway {
             let result = tokio::select! {
                 _ = context.ct.cancelled() => return Err(Self::invalid("Cancelled")),
                 _ = connection_token.cancelled() => return Err(Self::invalid("Backend session closed")),
-                result = timeout(current.config.call_timeout(), client.read_resource(request)) => result,
+                result = timeout(current.config.call_timeout(), self.dispatch(phase, &client, ClientRequest::ReadResourceRequest(ReadResourceRequest::new(request)))) => match result { Ok(result) => Ok(result?), Err(err) => Err(err) },
             };
             let result = match result {
-                Ok(Ok(value)) => value,
+                Ok(Ok(_)) if self.stale_result(phase) => return Err(Self::invalid("Session policy changed after dispatch; result withheld")),
+                Ok(Ok(ServerResult::ReadResourceResult(value))) => value,
+                Ok(Ok(_)) => return Err(McpError::internal_error("Unexpected resource response", None)),
                 Ok(Err(err)) => {
-                    if server.reconnect_stateless || backend::session_expired(&err) {
-                        self.invalidate_connection(&server.name, &client, &connection_token).await;
+                    let failure = backend::classify_failure(&err);
+                    if failure.needs_new_connection(server.reconnect_stateless) {
+                        self.invalidate_connection(&server.name, &client).await;
                     }
-                    return Err(McpError::internal_error("Resource read failed", None));
+                    return Err(Self::upstream_request_error(failure, server.reconnect_stateless));
                 }
                 Err(_) => {
                     if server.reconnect_stateless {
-                        self.invalidate_connection(&server.name, &client, &connection_token).await;
+                        self.invalidate_connection(&server.name, &client).await;
                     }
-                    return Err(McpError::internal_error("Resource read timed out", None));
+                    return Err(Self::upstream_request_error(backend::Failure::Timeout, server.reconnect_stateless));
                 }
             };
             // Upstream resource contents carry their own URIs; rewrite only the requested resource.
@@ -605,6 +737,7 @@ impl ServerHandler for Gateway {
             }
             if serde_json::to_vec(&value).map_or(true, |v| v.len() > 256 * 1024) { return Err(McpError::internal_error("Resource result exceeds 256 KiB; request a smaller upstream resource",None)); }
             self.store.audit.record("resource_read", Some(&server.name), "ok");
+            if self.stale_result(phase) { return Err(Self::invalid("Session policy changed after dispatch; result withheld")); }
             return serde_json::from_value::<ReadResourceResult>(value).map(Into::into).map_err(|_| McpError::internal_error("Resource encoding failed", None));
         }
         Err(Self::invalid("Unknown or unauthorized resource"))
@@ -620,13 +753,24 @@ impl ServerHandler for Gateway {
             if !self.active(&server.name) || !server.allowed_prompts.iter().any(|p| self.policy_allows(&server.name,"prompt",&catalog::public_alias(&server.name,p))) { continue; }
             let Some(client) = self.connect_backend(&mut state,server,context.peer.clone()).await else { continue };
             self.current_phase(phase)?;
-            if let Ok(Ok(prompts)) = timeout(self.snapshot.config.connect_timeout(), client.list_all_prompts()).await {
-                for mut p in prompts {
-                    if !server.allowed_prompts.contains(&p.name) || !self.policy_allows(&server.name,"prompt",&catalog::public_alias(&server.name,&p.name)) { continue; }
-                    p.name = catalog::public_alias(&server.name, &p.name);
-                    p.icons = None; p.meta = None;
-                    items.push(p);
+            let prompts = match timeout(self.snapshot.config.connect_timeout(), client.list_all_prompts()).await {
+                Ok(Ok(prompts)) => prompts,
+                result => {
+                    let failure = match result {
+                        Ok(Err(error)) => backend::classify_failure(&error),
+                        _ => backend::Failure::Timeout,
+                    };
+                    if failure.needs_new_connection(server.reconnect_stateless) {
+                        Self::invalidate_connection_locked(&mut state, &server.name);
+                    }
+                    continue;
                 }
+            };
+            for mut p in prompts {
+                if !server.allowed_prompts.contains(&p.name) || !self.policy_allows(&server.name,"prompt",&catalog::public_alias(&server.name,&p.name)) { continue; }
+                p.name = catalog::public_alias(&server.name, &p.name);
+                p.icons = None; p.meta = None;
+                items.push(p);
             }
         }
         self.current_phase(phase)?;
@@ -658,26 +802,30 @@ impl ServerHandler for Gateway {
             let result = tokio::select! {
                 _ = context.ct.cancelled() => return Err(Self::invalid("Cancelled")),
                 _ = connection_token.cancelled() => return Err(Self::invalid("Backend session closed")),
-                result = timeout(current.config.call_timeout(), client.get_prompt(request)) => result,
+                result = timeout(current.config.call_timeout(), self.dispatch(phase, &client, ClientRequest::GetPromptRequest(GetPromptRequest::new(request)))) => match result { Ok(result) => Ok(result?), Err(err) => Err(err) },
             };
             let result = match result {
-                Ok(Ok(value)) => value,
+                Ok(Ok(_)) if self.stale_result(phase) => return Err(Self::invalid("Session policy changed after dispatch; result withheld")),
+                Ok(Ok(ServerResult::GetPromptResult(value))) => value,
+                Ok(Ok(_)) => return Err(McpError::internal_error("Unexpected prompt response", None)),
                 Ok(Err(err)) => {
-                    if server.reconnect_stateless || backend::session_expired(&err) {
-                        self.invalidate_connection(&server.name, &client, &connection_token).await;
+                    let failure = backend::classify_failure(&err);
+                    if failure.needs_new_connection(server.reconnect_stateless) {
+                        self.invalidate_connection(&server.name, &client).await;
                     }
-                    return Err(McpError::internal_error("Prompt retrieval failed", None));
+                    return Err(Self::upstream_request_error(failure, server.reconnect_stateless));
                 }
                 Err(_) => {
                     if server.reconnect_stateless {
-                        self.invalidate_connection(&server.name, &client, &connection_token).await;
+                        self.invalidate_connection(&server.name, &client).await;
                     }
-                    return Err(McpError::internal_error("Prompt retrieval timed out", None));
+                    return Err(Self::upstream_request_error(backend::Failure::Timeout, server.reconnect_stateless));
                 }
             };
             if serde_json::to_vec(&result).map_or(true, |v| v.len() > 256 * 1024) { return Err(McpError::internal_error("Prompt result exceeds 256 KiB",None)); }
             self.store.audit.record("prompt_get", Some(&server.name), "ok");
-            return Ok(result.into());
+            if self.stale_result(phase) { return Err(Self::invalid("Session policy changed after dispatch; result withheld")); }
+            return Ok(GetPromptResponse::Complete(result));
         }
         Err(Self::invalid("Unknown or unauthorized prompt"))
     }

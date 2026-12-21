@@ -15,6 +15,9 @@ def tools():
         for i in range(500)
     ]
 
+def rejected(req):
+    return {"jsonrpc":"2.0","id":req["id"],"error":{"code":-32602,"message":"fixture private diagnostic"}}
+
 def handle(req, state):
     if "id" not in req:
         return None
@@ -49,15 +52,21 @@ def handle(req, state):
             os._exit(17)
         elif name in ("tool_000", "tool_004"):
             result = {"content":[{"type":"text","text":"日本語" * 20000}],"isError":name == "tool_004"}
+        elif name == "tool_005":
+            return rejected(req)
         else:
             result = {"content": [{"type":"text","text":name}], "isError":False}
     elif method == "resources/list":
-        result={"resources":[{"uri":"memory://manual","name":"manual","mimeType":"text/plain"},{"uri":"memory://private","name":"private"}]}
+        result={"resources":[{"uri":"memory://manual","name":"manual","mimeType":"text/plain"},{"uri":"memory://private","name":"private"},{"uri":"memory://rejected","name":"rejected"}]}
     elif method == "resources/read":
+        if params["uri"] == "memory://rejected":
+            return rejected(req)
         result={"contents":[{"uri":params["uri"],"mimeType":"text/plain","text":"Fixture manual"}]}
     elif method == "prompts/list":
         result={"prompts":[{"name":"hello","description":"Public fixture"},{"name":"private"}]}
     elif method == "prompts/get":
+        if params["name"] == "reject":
+            return rejected(req)
         result={"messages":[{"role":"user","content":{"type":"text","text":"Hello fixture"}}]}
     elif method == "ping":
         result = {}
@@ -118,6 +127,12 @@ class Handler(BaseHTTPRequestHandler):
                     self.expired_test_values.add(value)
                     self.states.pop(session)
                     return self.reply(404)
+            # Arm ordinary fixture session expiry for a later, separate catalog request.
+            if req["method"] == "tools/call" and params.get("name") == "counter" and value == 92:
+                self.states[session]["expire_on_catalog"] = True
+            if req["method"] == "tools/list" and self.states[session].get("expire_on_catalog"):
+                self.states.pop(session)
+                return self.reply(404)
             result = handle(req,self.states[session])
         self.reply(200 if result is not None else 202,result,session)
     def do_DELETE(self):

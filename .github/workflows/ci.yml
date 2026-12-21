@@ -12,7 +12,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        include:
+          - os: ubuntu-latest
+            package: linux-x64
+            binary: muxivra
+          - os: windows-latest
+            package: windows-x64
+            binary: muxivra.exe
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     steps:
@@ -40,30 +46,25 @@ jobs:
             ~/.cargo/git
             target/debug
           key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
-      - name: Debug build
-        run: cargo build --locked
-      - name: MCP and management integration (Linux)
-        if: runner.os == 'Linux'
-        run: |
-          python3 tests/smoke.py target/debug/muxivra
-          python3 tests/phase_smoke.py target/debug/muxivra
-      - name: MCP and management integration (Windows)
-        if: runner.os == 'Windows'
-        run: |
-          python tests/smoke.py target/debug/muxivra.exe
-          python tests/phase_smoke.py target/debug/muxivra.exe
       - name: Release build
         run: cargo build --locked --release
-      - name: Package Linux
-        if: runner.os == 'Linux'
-        run: python3 tests/package.py target/release/muxivra linux-x64
-      - name: Package Windows
+      - name: Package release binary
+        run: python tests/package.py target/release/${{ matrix.binary }} ${{ matrix.package }}
+      - name: Verify checksum and extract release package
+        run: python tests/verify_package.py dist/muxivra-${{ matrix.package }}.zip dist/verified ${{ matrix.binary }}
+      - name: MCP and management integration (packaged binary)
+        run: python tests/smoke.py dist/verified/${{ matrix.binary }}
+      - name: Phase integration (packaged binary)
+        run: python tests/phase_smoke.py dist/verified/${{ matrix.binary }}
+      - name: Windows subprocess and log cleanup (packaged binary)
         if: runner.os == 'Windows'
-        run: python tests/package.py target/release/muxivra.exe windows-x64
+        run: python tests/windows_cleanup.py dist/verified/${{ matrix.binary }}
       - uses: actions/upload-artifact@v4
         with:
           name: muxivra-${{ matrix.os }}
-          path: dist/*
+          path: |
+            dist/*.zip
+            dist/*.sha256
           if-no-files-found: error
           retention-days: 14
 
@@ -91,7 +92,7 @@ jobs:
           if-no-files-found: ignore
   publish:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: verify
+    needs: [verify, prototype]
     runs-on: ubuntu-latest
     permissions:
       contents: write

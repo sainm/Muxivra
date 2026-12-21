@@ -55,6 +55,11 @@ def run(binary):
         }), encoding="utf-8")
         env = dict(os.environ, MUXIVRA_ADMIN_TOKEN=TOKEN, MUXIVRA_DATA_TOKEN=DATA_TOKEN,
                    RUST_LOG="muxivra::gateway=debug")
+        missing_admin = dict(env)
+        missing_admin.pop("MUXIVRA_ADMIN_TOKEN", None)
+        startup = subprocess.run([binary, "--config", str(config)], env=missing_admin,
+                                 capture_output=True, text=True, timeout=5)
+        assert startup.returncode != 0 and "strict phase mode requires" in startup.stderr, startup.stderr
         proc = subprocess.Popen([binary, "--config", str(config)], env=env,
                                 stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace")
         counter_admitted = threading.Event()
@@ -107,7 +112,10 @@ def run(binary):
                 second = admin(endpoint, "PUT", {"expected_version": 1, "binding": binding("case-a", "verify", True)})
                 assert second["policy_version"] == 2, second
                 assert not slow.done(), "slow test fixture ended before the phase transition"
-                assert slow.result(timeout=10)["content"][0]["text"] == "slow"
+                response = slow.result(timeout=10)
+                assert response.get("isError") is True, response
+                assert "result withheld" in response["content"][0]["text"], response
+                assert "do not retry automatically" in response["content"][0]["text"], response
                 queued.result(timeout=10)
             assert counter(a) == 2, "old phase request reached the backend"
             third = admin(endpoint, "PUT", {"expected_version": 2, "binding": binding("case-a", "review")})

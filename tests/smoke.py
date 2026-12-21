@@ -109,7 +109,7 @@ def run(binary):
             path=Path(work)/"gateway.yaml"
             marker=Path(work)/"starts.txt"
             path.write_text(json.dumps({
-                "gateway":{"listen":f"127.0.0.1:{port}","connect_timeout_secs":10,"health_interval_secs":0,"data_token_env":"MUXIVRA_DATA_TOKEN"},
+                "gateway":{"listen":f"127.0.0.1:{port}","connect_timeout_secs":10,"health_interval_secs":0,"catalog_refresh_secs":3,"data_token_env":"MUXIVRA_DATA_TOKEN"},
                 "servers":[
                     {"name":"fixture","allow_all_tools":True,"allowed_resources":["memory://manual"],"allowed_prompts":["hello"],"connection":{"transport":"stdio","command":fixture[0],"args":fixture[1:]+["--marker",str(marker)]}},
                     {"name":"remote","allowed_tools":["counter"],"connection":{"transport":"http","url":f"http://127.0.0.1:{remote_port}/mcp","bearer_token_env":"FIXTURE_HTTP_TOKEN"}}
@@ -196,6 +196,7 @@ def run(binary):
                     assert counter(expired_stateful,"remote",1)==1
                     expired=expired_stateful.tool("call_tool",{"name":"remote__counter","arguments":{"value":90}})
                     assert expired.get("isError") is True and "not replayed" in expired["content"][0]["text"],expired
+                    assert expired["structuredContent"]["failure_kind"]=="upstream_session_expired",expired
                     still_expired=expired_stateful.tool("call_tool",{"name":"remote__counter","arguments":{"value":1}})
                     assert still_expired.get("isError") is True,still_expired
                     # Slow fixture must not hold the entire downstream session lock.
@@ -288,14 +289,39 @@ def run(binary):
                     assert immediate.get("isError") is True,immediate
                     time.sleep(2.5)
                     assert counter(fresh,"broken",1)==1, "stateless reconnect must use a new upstream session"
-                    stateless_http={"name":"remote-stateless","allowed_tools":["counter"],"reconnect_stateless":True,"connection":{"transport":"http","url":f"http://127.0.0.1:{remote_port}/mcp","bearer_token_env":"FIXTURE_HTTP_TOKEN"}}
+                    stateless_http={"name":"remote-stateless","allowed_tools":["counter","tool_005"],
+                                    "allowed_resources":["memory://rejected"],"allowed_prompts":["reject"],
+                                    "reconnect_stateless":True,"connection":{"transport":"http","url":f"http://127.0.0.1:{remote_port}/mcp","bearer_token_env":"FIXTURE_HTTP_TOKEN"}}
                     admin("/servers/remote-stateless","PUT",stateless_http,admin("/config")["revision"])
                     http_recovery=new_client()
                     assert counter(http_recovery,"remote-stateless",3)==3
+                    rejected=http_recovery.tool("call_tool",{"name":"remote-stateless__tool_005","arguments":{}})
+                    assert rejected.get("isError") and "JSON-RPC error" in rejected["content"][0]["text"],rejected
+                    assert rejected["structuredContent"]["failure_kind"]=="upstream_rejected",rejected
+                    assert "fixture private diagnostic" not in json.dumps(rejected),rejected
+                    (resource,) = http_recovery.call("resources/list")["resources"]
+                    rejected=http_recovery.call("resources/read",{"uri":resource["uri"]},error=True)
+                    assert rejected["data"]["failure_kind"]=="upstream_rejected",rejected
+                    assert "JSON-RPC error" in json.dumps(rejected) and "fixture private diagnostic" not in json.dumps(rejected),rejected
+                    rejected=http_recovery.call("prompts/get",{"name":"remote-stateless__reject"},error=True)
+                    assert rejected["data"]["failure_kind"]=="upstream_rejected",rejected
+                    assert "JSON-RPC error" in json.dumps(rejected) and "fixture private diagnostic" not in json.dumps(rejected),rejected
+                    assert counter(http_recovery,"remote-stateless",0)==3, "application errors discarded a healthy session"
                     expired=http_recovery.tool("call_tool",{"name":"remote-stateless__counter","arguments":{"value":91}})
                     assert expired.get("isError") is True,expired
                     time.sleep(2.5)
                     assert counter(http_recovery,"remote-stateless",1)==1
+                    assert counter(http_recovery,"remote-stateless",92)==93
+                    time.sleep(3.1)
+                    stale=http_recovery.tool("get_tool",{"name":"remote-stateless__counter"})
+                    assert stale.get("isError") is True,stale
+                    query={"query":"counter","server":"remote-stateless"}
+                    recovering=http_recovery.tool("search_tools",query)["structuredContent"]
+                    assert recovering["tools"] == [], "catalog exposed stale schema during recovery backoff"
+                    time.sleep(2.5)
+                    recovered=http_recovery.tool("search_tools",query)["structuredContent"]
+                    assert [tool["name"] for tool in recovered["tools"]]==["remote-stateless__counter"],recovered
+                    assert counter(http_recovery,"remote-stateless",1)==1, "catalog expiry did not recover on later call"
                     for client in reversed(clients):
                         client.close()
                     print("PASS: management, health, catalogs/schema, paging/errors, lifecycle, stateless recovery without replay, stdio/HTTP, sessions and revocation")

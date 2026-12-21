@@ -151,15 +151,88 @@ pub async fn list_tools(client: &BackendClient) -> Result<Vec<Tool>> {
     Ok(tools)
 }
 
-/// An expired HTTP session is terminal even for a stateful backend whose worker remains open.
-pub fn session_expired(error: &(dyn std::error::Error + 'static)) -> bool {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Failure {
+    Rejected,
+    Expired,
+    Transport,
+    Timeout,
+    Protocol,
+}
+
+impl Failure {
+    pub fn kind(self) -> &'static str {
+        match self {
+            Self::Rejected => "upstream_rejected",
+            Self::Expired => "upstream_session_expired",
+            Self::Transport => "upstream_transport_failed",
+            Self::Timeout => "upstream_timeout",
+            Self::Protocol => "upstream_protocol_failed",
+        }
+    }
+
+    pub fn needs_new_connection(self, reconnect_stateless: bool) -> bool {
+        self == Self::Expired || (reconnect_stateless && matches!(self, Self::Transport | Self::Timeout))
+    }
+
+    /// Report only a fixed classification; the upstream's error text and payload are untrusted.
+    pub fn summary(self, reconnect_stateless: bool) -> &'static str {
+        match self {
+            Self::Rejected => "Upstream returned a JSON-RPC error. Review the operation before retrying.",
+            Self::Expired if !reconnect_stateless => "Stateful upstream session expired; open a new gateway session. The call was not replayed.",
+            Self::Expired => "Upstream session expired. The call was not replayed. A later request may reconnect.",
+            Self::Timeout => "Backend timeout. Execution outcome may be unknown; verify before retrying.",
+            Self::Transport => "Backend transport failed. Execution outcome may be unknown; verify before retrying.",
+            Self::Protocol => "Backend response failed validation. Execution outcome may be unknown; verify before retrying.",
+        }
+    }
+}
+
+/// Expiry can be wrapped inside a ServiceError whose worker is still open.
+pub fn classify_failure(error: &(dyn std::error::Error + 'static)) -> Failure {
     let mut source = Some(error);
+    let mut failure = Failure::Protocol;
     while let Some(current) = source {
         if matches!(current.downcast_ref::<StreamableHttpError<reqwest::Error>>(),
                     Some(StreamableHttpError::SessionExpired)) {
-            return true;
+            return Failure::Expired;
+        }
+        if let Some(error) = current.downcast_ref::<rmcp::ServiceError>() {
+            use rmcp::ServiceError;
+            match error {
+                ServiceError::McpError(_) => return Failure::Rejected,
+                ServiceError::TransportSend(_) | ServiceError::TransportClosed => failure = Failure::Transport,
+                ServiceError::Timeout { .. } => failure = Failure::Timeout,
+                _ => {}
+            }
         }
         source = current.source();
     }
-    false
+    failure
+}
+
+#[cfg(test)]
+mod failure_tests {
+    use super::*;
+    use rmcp::ServiceError;
+
+    #[test]
+    fn upstream_application_rejections_do_not_invalidate_connections() {
+        let error = ServiceError::McpError(rmcp::ErrorData::invalid_params("fixture diagnostic", None));
+        let failure = classify_failure(&error);
+        assert_eq!(failure, Failure::Rejected);
+        assert!(!failure.needs_new_connection(true));
+        assert!(!failure.summary(true).contains("fixture diagnostic"));
+    }
+
+    #[test]
+    fn protocol_errors_are_distinct_from_terminal_transport_and_expiry() {
+        assert_eq!(classify_failure(&ServiceError::UnexpectedResponse), Failure::Protocol);
+        assert_eq!(classify_failure(&ServiceError::TransportClosed), Failure::Transport);
+        let timeout = ServiceError::Timeout { timeout: Duration::from_secs(1) };
+        assert_eq!(classify_failure(&timeout), Failure::Timeout);
+        assert!(!Failure::Transport.needs_new_connection(false));
+        assert!(Failure::Transport.needs_new_connection(true));
+        assert!(Failure::Expired.needs_new_connection(false));
+    }
 }

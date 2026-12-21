@@ -77,11 +77,15 @@ process lifecycle and open a fresh MCP session after transport changes. Live
 policy changes do not require reconnecting. To enforce workflow phases, keep the
 phase controller in the extension host or Runner, use the gateway's
 default-deny session mode, and assign each run only its approved backends and
-tools. Use a dedicated upstream registration or isolated instance for a browser
-assignment: Muxivra does not infer a browser target from arbitrary tool arguments.
+tools. Strict phase mode requires the management token at startup. A phase
+change blocks requests not yet admitted to the upstream queue and withholds
+results of older in-flight requests; it cannot undo an operation already
+admitted. Use a dedicated upstream registration or isolated instance for a
+browser assignment: Muxivra does not infer a browser target from arbitrary
+tool arguments.
 The gateway also supports a stdio frontend through configuration; the admin API
 still listens on the configured loopback port. The sample
-[TypeScript client](examples/hisha-client.ts) illustrates config and health calls.
+[TypeScript client](https://github.com/sainm/Muxivra/blob/main/examples/hisha-client.ts) illustrates config and health calls.
 
 ## Tool exposure
 
@@ -90,7 +94,7 @@ still listens on the configured loopback port. The sample
 - Hybrid: expose those three plus configured permitted pinned tools.
 
 A visible limit of 32 leaves room for the client's own built-in tools.
-Use [VS Code configuration](examples/vscode.mcp.json) to register the Gateway
+Use [VS Code configuration](https://github.com/sainm/Muxivra/blob/main/examples/vscode.mcp.json) to register the Gateway
 rather than separately registering the same backends again.
 
 ## Releases
@@ -109,8 +113,14 @@ means initialize + tools/list succeeded; it is not a guarantee of tool/business
 success. Do not expose the local MCP endpoint to remote or untrusted clients.
 
 ## Hisha screen prototype
-Open [Hisha MCP Workbench](examples/Hisha-MCP-Workbench.html) locally in a
+Open [Hisha MCP Workbench](https://github.com/sainm/Muxivra/blob/main/examples/Hisha-MCP-Workbench.html) locally in a
 browser. This self-contained Japanese UI prototype uses only in-memory demo
 data and makes no network requests. It demonstrates registry, health, lifecycle,
 tool/schema permissions, phase policy, import/export and event history.
 No Hisha extension source or packaging is changed.
+
+## Japanese documentation
+
+- [利用ガイド](docs/USER_GUIDE.ja.md): インストールから MCP クライアント接続まで
+- [詳細アーキテクチャ](docs/DETAILED_ARCHITECTURE.ja.md): 構成、認可、工程切替、復旧の設計
+- [運用手順書](docs/OPERATIONS_RUNBOOK.ja.md): 変更、障害切り分け、受入れとリリース
