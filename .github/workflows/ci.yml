@@ -19,8 +19,27 @@ jobs:
       - uses: actions/checkout@v4
       - name: Select Rust stable
         run: rustup default stable
+      - uses: actions/cache/restore@v4
+        id: cargo-cache
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target/debug
+          key: ${{ runner.os }}-cargo-${{ hashFiles('Cargo.toml') }}-${{ github.run_id }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-${{ hashFiles('Cargo.toml') }}-
       - name: Unit tests
         run: cargo test --all-targets
+      - uses: actions/cache/save@v4
+        if: always()
+        continue-on-error: true
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target/debug
+          key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
       - name: Debug build
         run: cargo build
       - name: MCP and management integration (Linux)
@@ -44,6 +63,21 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+  prototype:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install browser test harness
+        run: npm install --no-save --no-package-lock playwright@1.57.0
+      - name: Run Hisha screen prototype tests
+        run: node tests/prototype.cjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: hisha-prototype-screenshots
+          path: prototype-*.png
+          if-no-files-found: ignore
   publish:
     if: startsWith(github.ref, 'refs/tags/v')
     needs: verify
@@ -55,6 +89,7 @@ jobs:
         with:
           path: dist
           merge-multiple: true
+          pattern: muxivra-*
       - name: Publish verified release
         env:
           GH_TOKEN: ${{ github.token }}

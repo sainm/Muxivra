@@ -100,7 +100,7 @@ pub async fn discover(server: &ServerConfig, limit: Duration, generation: &Cance
         let client = connect(server, ct.clone(), downstream).await?;
         let tools = client.list_all_tools().await.context("MCP tools/list")?;
         Ok(Discovered { client, tools, elapsed_ms: start.elapsed().as_millis() as u64 })
-        }).await.map_err(|_| anyhow!("MCP handshake or tools/list timed out"))?,
+        }) => result.map_err(|_| anyhow!("MCP handshake or tools/list timed out"))?,
     };
     if result.is_ok() { guard.disarm(); }
     result

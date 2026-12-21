@@ -98,3 +98,10 @@ See [architecture/limitations](docs/ARCHITECTURE.md). First version supports
 stdio and Streamable HTTP, **not** legacy standalone SSE. A healthy MCP status
 means initialize + tools/list succeeded; it is not a guarantee of tool/business
 success. Do not expose the local MCP endpoint to remote or untrusted clients.
+
+## Hisha screen prototype
+Open [Hisha MCP Workbench](examples/Hisha-MCP-Workbench.html) locally in a
+browser. This self-contained Japanese UI prototype uses only in-memory demo
+data and makes no network requests. It demonstrates registry, health, lifecycle,
+tool/schema permissions, phase policy, import/export and event history.
+No Hisha extension source or packaging is changed.
