@@ -1,0 +1,67 @@
+# Standalone acceptance checklist
+
+The CI fixtures validate protocol behavior, not actual vendor products. Before
+shipping a release tag, qualify the packaged native binary with the actual
+Windows installation and approved MCP registrations. Never point an automated
+write-tool test at a production environment.
+
+## Automated acceptance
+
+```shell
+cargo test --locked --all-targets
+cargo build --locked --release
+python tests/smoke.py target/release/muxivra
+```
+
+On Windows use target/release/muxivra.exe. The fixture suite exercises 501
+tools (pagination, searchable exposure, direct/hybrid policy), two independent
+downstream sessions, stdio and authenticated Streamable HTTP upstreams,
+HTTP and stdio downstreams, active and periodic health, tool inventory,
+list_changed, denied tool invocation, JSON Schema validation, Resource/Prompt
+routing, lifecycle generation cancellation, unavailable and recovered servers,
+config compare-and-swap, import, policy and event API. It never makes
+production tool calls. Browser CI exercises the Hisha mockup independently.
+
+## VS Code / Copilot acceptance (real desktop)
+
+1. Extract the correct verified CI distribution. Copy gateway.example.yaml to
+   gateway.yaml. Set a random MUXIVRA_ADMIN_TOKEN and, if configured, a distinct
+   MUXIVRA_DATA_TOKEN. Run the binary with --check and then --config gateway.yaml.
+2. Register approved actual stdio or Streamable HTTP servers. Check each
+   through POST /api/v1/servers/{name}/check. Confirm status, observation time,
+   tool count and inventory. Start an isolated test service; stop and restart
+   it through the lifecycle API, confirming an old client session cannot invoke it.
+3. In VS Code, configure one MCP server pointing to the Gateway /mcp. Disable
+   individual upstream registrations for this test to avoid duplicate tools.
+   Configure Search exposure; the gateway should list exactly three meta-tools.
+   Compare Copilot's available tool count (it also has its own built-in tools).
+4. Register actual upstream MCPs with more than the desired client tool budget.
+   Use search_tools, get_tool and call_tool for an approved read-only operation
+   that is not directly exposed. Confirm no "too many tools" error and accurate
+   output. Test hybrid pinned operations and direct mode overflow.
+5. Apply a restrictive stage policy through PUT /api/v1/policy with the current
+   revision. Reconnect Copilot and verify the new catalog; denied tools must be
+   inaccessible even when the model supplies their exact names manually.
+6. Run approved stateful cases on two independent test sessions, validating
+   no unintended browser/session state sharing. Verify cancellation and timeout
+   handling; uncertain writes must never be replayed automatically.
+7. For Claude Code and Codex, generate their respective client config exports,
+   integrate only the gateway entry, restart/reconnect the client and repeat
+   safe read-only discovery and invocation.
+
+## Authentication acceptance
+
+Use a non-production test provider to validate HTTPS and the client-credentials
+grant. Verify bad credentials return an appropriate unavailable status and
+no raw tokens in audit events. For user-delegated authorization, provide a valid
+externally acquired bearer token via its environment variable. Browser-based
+OAuth authorization-code enrollment, refresh-token renewal inside an existing
+session, and arbitrary HTTP headers are not supported. Native inputs are
+trusted administrator data; do not expose management to remote/untrusted users.
+
+## Release criterion
+
+Both OS jobs and the prototype browser test pass; the exact Cargo.lock is
+committed, package checksums match, and the real-client checks above are signed
+off by the deployment owner. Tag only the accepted commit. The workflow
+publishes Windows/Linux ZIPs and SHA-256 sidecars for v* tags.

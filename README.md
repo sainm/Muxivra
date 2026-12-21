@@ -8,14 +8,13 @@ once. **v0.2.0 is a standalone development release candidate**. Production accep
 
 ## Build
 
-Rust 1.88+ and Cargo are needed to build from source; the current CI uses stable
-Rust. On Windows, build a native `target\release\muxivra.exe` (MSVC toolchain).
+Stable Rust and Cargo are needed to build from source. Cargo.lock pins the CI-tested dependency set; the declared minimum Rust version has not been independently verified. On Windows, build a native `target\release\muxivra.exe` (MSVC toolchain).
 The packaged executable does not require Rust on the target PC. Backend
 executables/runtimes (e.g. Node.js for Playwright MCP) remain separate dependencies.
 
 ```bash
-cargo build --release
-cargo test
+cargo build --locked --release
+cargo test --locked
 ```
 
 ## Run
@@ -87,10 +86,10 @@ rather than separately registering the same backends again.
 ## Releases
 GitHub Actions runs unit and protocol smoke tests on Windows and Linux, builds
 native binaries, packages zip files with SHA-256 checksums, and publishes
-a GitHub Release only for a successfully tested `v*` tag.
+a GitHub Release only for a successfully tested `v*` tag. Create and push the desired version tag after acceptance to publish; ordinary main pushes produce downloadable CI artifacts without publishing a release.
 The hosted CI tests use deterministic MCP fixtures; actual Copilot quota behavior,
 real OAuth providers, actual Playwright, and native VS Code extension packaging
-require independent acceptance testing.
+require independent acceptance testing. See [acceptance checklist](docs/ACCEPTANCE.md).
 
 ## Scope
 
