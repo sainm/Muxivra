@@ -73,7 +73,12 @@ Distribute the pinned native binary alongside Hisha; the VS Code extension host
 starts and stops its own process, selects a free loopback port before startup,
 supplies a per-process management token, and polls the API. Do not expose the
 admin token to a webview or model. The extension should manage its own child
-process lifecycle and open a fresh MCP session after transport changes. Live policy changes do not require reconnecting.
+process lifecycle and open a fresh MCP session after transport changes. Live
+policy changes do not require reconnecting. To enforce workflow phases, keep the
+phase controller in the extension host or Runner, use the gateway's
+default-deny session mode, and assign each run only its approved backends and
+tools. Use a dedicated upstream registration or isolated instance for a browser
+assignment: Muxivra does not infer a browser target from arbitrary tool arguments.
 The gateway also supports a stdio frontend through configuration; the admin API
 still listens on the configured loopback port. The sample
 [TypeScript client](examples/hisha-client.ts) illustrates config and health calls.

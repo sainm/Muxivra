@@ -11,6 +11,7 @@ write-tool test at a production environment.
 cargo test --locked --all-targets
 cargo build --locked --release
 python tests/smoke.py target/release/muxivra
+python tests/phase_smoke.py target/release/muxivra
 ```
 
 On Windows use target/release/muxivra.exe. The fixture suite exercises 501
@@ -39,12 +40,19 @@ production tool calls. Browser CI exercises the Hisha mockup independently.
    Use search_tools, get_tool and call_tool for an approved read-only operation
    that is not directly exposed. Confirm no "too many tools" error and accurate
    output. Test hybrid pinned operations and direct mode overflow.
-5. Apply a restrictive stage policy through PUT /api/v1/sessions/{id}/policy.
-   Verify the new catalog without reconnecting, and check that another session remains unaffected; denied tools must be
-   inaccessible even when the model supplies their exact names manually.
-6. Run approved stateful cases on two independent test sessions, validating
-   no unintended browser/session state sharing. Verify cancellation and timeout
-   handling; uncertain writes must never be replayed automatically.
+5. Enable default-deny phase control and apply a restrictive policy through
+   PUT /api/v1/sessions/{id}/policy from the trusted controller. Check that only
+   authorized tools can be called and another session remains unaffected. Keep
+   an invocation queued behind an in-flight call, change the phase, and confirm
+   that the queued call does not reach the upstream. An operation already
+   dispatched cannot be rolled back by changing the policy.
+6. Run approved stateful cases on two independent test sessions with dedicated
+   upstream browser instances. A generic MCP allowlist cannot identify which
+   underlying browser a shared service will use. Verify cancellation and
+   timeout handling. For an expired HTTP session, confirm that the failed
+   operation is not replayed; a later stateless request may reconnect, but a
+   stateful session must be opened explicitly. On Windows, verify that stopping
+   the gateway releases fixture processes and temporary files.
 7. For Claude Code and Codex, generate their respective client config exports,
    integrate only the gateway entry, restart/reconnect the client and repeat
    safe read-only discovery and invocation.

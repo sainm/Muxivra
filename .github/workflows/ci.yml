@@ -44,10 +44,14 @@ jobs:
         run: cargo build --locked
       - name: MCP and management integration (Linux)
         if: runner.os == 'Linux'
-        run: python3 tests/smoke.py target/debug/muxivra
+        run: |
+          python3 tests/smoke.py target/debug/muxivra
+          python3 tests/phase_smoke.py target/debug/muxivra
       - name: MCP and management integration (Windows)
         if: runner.os == 'Windows'
-        run: python tests/smoke.py target/debug/muxivra.exe
+        run: |
+          python tests/smoke.py target/debug/muxivra.exe
+          python tests/phase_smoke.py target/debug/muxivra.exe
       - name: Release build
         run: cargo build --locked --release
       - name: Package Linux

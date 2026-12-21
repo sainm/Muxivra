@@ -86,6 +86,12 @@ class MCP:
         return result["result"]
     def tool(self,name,args=None,error=False):
         return self.call("tools/call",{"name":name,"arguments":args or {}},error=error)
+    def close(self):
+        if self.session is not None:
+            headers={"Accept":"application/json, text/event-stream","MCP-Protocol-Version":"2025-11-25","Authorization":"Bearer "+DATA_TOKEN,"Mcp-Session-Id":self.session}
+            status,_,_=request(self.url,"DELETE",headers=headers)
+            assert status in (200,202,204),status
+            self.session=None
 
 def run(binary):
     port, remote_port=free_port(),free_port()
@@ -111,6 +117,11 @@ def run(binary):
             }),encoding="utf-8")
             env=dict(os.environ,MUXIVRA_ADMIN_TOKEN=TOKEN,MUXIVRA_DATA_TOKEN=DATA_TOKEN,FIXTURE_HTTP_TOKEN=UPSTREAM_TOKEN)
             logfile=Path(work)/"gateway.log"
+            clients=[]
+            def new_client():
+                c=MCP(base+"/mcp")
+                clients.append(c)
+                return c
             with logfile.open("w+") as log:
                 proc=subprocess.Popen([binary,"--config",str(path)],env=env,stdout=log,stderr=log)
                 try:
@@ -142,7 +153,7 @@ def run(binary):
                     imported=admin("/import/preview","POST",{"format":"vscode","content":json.dumps({"servers":{"sample":{"type":"stdio","command":"example"}}})})
                     assert imported["servers"][0]["enabled"] is False
                     assert admin("/config/export/vscode")["servers"]["muxivra"]["url"]==base+"/mcp"
-                    a=MCP(base+"/mcp"); b=MCP(base+"/mcp")
+                    a=new_client(); b=new_client()
                     starts=marker.read_text().count("start")
                     assert len(a.call("tools/list")["tools"]) == 3
                     assert a.tool("search_tools",{"query":"fixture__counter"})["structuredContent"]["tools"][0]["name"]=="fixture__counter"
@@ -164,6 +175,10 @@ def run(binary):
                         return client.tool("call_tool",{"name":server+"__counter","arguments":{"value":value}})["structuredContent"]["count"]
                     retained=a.tool("call_tool",{"name":"fixture__tool_000","arguments":{}})["structuredContent"]
                     result_id=retained["result_id"]
+                    paged_error=a.tool("call_tool",{"name":"fixture__tool_004","arguments":{}})
+                    assert paged_error.get("isError") is True,paged_error
+                    error_page=a.tool("get_tool",{"result_id":paged_error["structuredContent"]["result_id"]})
+                    assert error_page["structuredContent"]["json_chunk"],error_page
                     offset=0
                     chunks=[]
                     while offset is not None:
@@ -177,6 +192,12 @@ def run(binary):
                     assert counter(b,"fixture",1)==1
                     assert counter(a,"remote",4)==4
                     assert counter(b,"remote",1)==1
+                    expired_stateful=new_client()
+                    assert counter(expired_stateful,"remote",1)==1
+                    expired=expired_stateful.tool("call_tool",{"name":"remote__counter","arguments":{"value":90}})
+                    assert expired.get("isError") is True and "not replayed" in expired["content"][0]["text"],expired
+                    still_expired=expired_stateful.tool("call_tool",{"name":"remote__counter","arguments":{"value":1}})
+                    assert still_expired.get("isError") is True,still_expired
                     # Slow fixture must not hold the entire downstream session lock.
                     with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
                         slow=pool.submit(a.tool,"call_tool",{"name":"fixture__tool_001","arguments":{}})
@@ -185,6 +206,15 @@ def run(binary):
                         assert not slow.done(), "independent backend call was serialized behind slow fixture"
                         assert slow.result(timeout=10)["content"][0]["text"]=="slow"
                     assert counter(b,"fixture",9)==10
+                    # A known alias and an old schema must refresh without a preceding search.
+                    for _ in range(10):
+                        known=b.tool("get_tool",{"name":"fixture__tool_003"})
+                        if known["structuredContent"]["inputSchema"].get("required")==["label"]: break
+                        time.sleep(.1)
+                    else: raise AssertionError("known tool retained its old schema")
+                    invalid=b.tool("call_tool",{"name":"fixture__tool_003","arguments":{}})
+                    assert invalid.get("isError") is True,invalid
+                    assert b.tool("call_tool",{"name":"fixture__tool_003","arguments":{"label":"fixture"}})["content"][0]["text"]=="tool_003"
                     # Upstream list_changed notification marks the catalog dirty immediately.
                     for _ in range(10):
                         time.sleep(.15)
@@ -212,7 +242,7 @@ def run(binary):
                     rev=changed["revision"]
                     admin("/servers/fixture/lifecycle/restart","POST",revision=rev)
                     a.tool("get_tool",{"name":"fixture__counter"},error=True)
-                    restarted=MCP(base+"/mcp")
+                    restarted=new_client()
                     assert counter(restarted,"fixture",1)==1
                     stop=admin("/servers/fixture/lifecycle/stop","POST",revision=rev)
                     assert admin("/servers/fixture")["server"]["status"]=="disabled"
@@ -223,13 +253,13 @@ def run(binary):
                     assert len(admin("/events")["events"])>0
                     new=admin("/exposure","PUT",{"mode":"hybrid","max_visible_tools":4,"pinned_tools":["fixture__counter"]},rev)
                     admin("/exposure","PUT",{"mode":"search","max_visible_tools":32,"pinned_tools":[]},rev,409)
-                    hybrid=MCP(base+"/mcp")
+                    hybrid=new_client()
                     assert len(hybrid.call("tools/list")["tools"])==4
                     assert hybrid.tool("fixture__counter",{"value":1})["structuredContent"]["count"]==1
                     update=admin("/servers/fixture","PUT",{"name":"fixture","enabled":False,"allowed_tools":[],"connection":{"transport":"stdio","command":fixture[0],"args":fixture[1:]}},new["revision"])
                     assert admin("/servers/fixture")["server"]["status"]=="disabled"
                     a.tool("call_tool",{"name":"fixture__counter","arguments":{"value":1}},error=True)
-                    newer=MCP(base+"/mcp")
+                    newer=new_client()
                     assert len(newer.call("tools/list")["tools"])==3
                     deleted=admin("/servers/remote","DELETE",revision=update["revision"])
                     assert len(admin("/servers")["servers"])==1
@@ -247,7 +277,7 @@ def run(binary):
                     assert admin("/servers/broken/check","POST")["server"]["status"]=="available"
                     empty_marker=Path(work)/"empty-starts.txt"
                     empty=admin("/servers/empty","PUT",{"name":"empty","connection":{"transport":"stdio","command":fixture[0],"args":fixture[1:]+["--marker",str(empty_marker)]}},admin("/config")["revision"])
-                    fresh=MCP(base+"/mcp")
+                    fresh=new_client()
                     fresh.call("tools/list")
                     fresh.tool("search_tools",{"query":"counter"})
                     assert not empty_marker.exists(), "denied backend was launched"
@@ -258,8 +288,21 @@ def run(binary):
                     assert immediate.get("isError") is True,immediate
                     time.sleep(2.5)
                     assert counter(fresh,"broken",1)==1, "stateless reconnect must use a new upstream session"
-                    print("PASS: management auth/config, data auth, health, tool inventory, migration, lifecycle, resources/prompts, 501 tools, stdio/HTTP, independent sessions, schema/policy, hybrid and revocation")
+                    stateless_http={"name":"remote-stateless","allowed_tools":["counter"],"reconnect_stateless":True,"connection":{"transport":"http","url":f"http://127.0.0.1:{remote_port}/mcp","bearer_token_env":"FIXTURE_HTTP_TOKEN"}}
+                    admin("/servers/remote-stateless","PUT",stateless_http,admin("/config")["revision"])
+                    http_recovery=new_client()
+                    assert counter(http_recovery,"remote-stateless",3)==3
+                    expired=http_recovery.tool("call_tool",{"name":"remote-stateless__counter","arguments":{"value":91}})
+                    assert expired.get("isError") is True,expired
+                    time.sleep(2.5)
+                    assert counter(http_recovery,"remote-stateless",1)==1
+                    for client in reversed(clients):
+                        client.close()
+                    print("PASS: management, health, catalogs/schema, paging/errors, lifecycle, stateless recovery without replay, stdio/HTTP, sessions and revocation")
                 finally:
+                    for client in reversed(clients):
+                        try: client.close()
+                        except Exception: pass  # Do not mask a failed assertion on the way out.
                     proc.terminate()
                     try: proc.wait(timeout=10)
                     except subprocess.TimeoutExpired: proc.kill(); proc.wait()

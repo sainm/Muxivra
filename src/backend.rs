@@ -4,11 +4,11 @@ use rmcp::{
     model::{ClientCapabilities, ClientConfig, Implementation, ProtocolVersion, Tool},
     service::{RunningService, NotificationContext, Peer},
     transport::{TokioChildProcess, StreamableHttpClientTransport,
-        streamable_http_client::StreamableHttpClientTransportConfig},
+        streamable_http_client::{StreamableHttpClientTransportConfig, StreamableHttpError}},
 };
-use std::{time::{Duration, Instant}, sync::{Arc, atomic::{AtomicBool, Ordering}}};
+use std::{time::{Duration, Instant}, sync::{Arc, atomic::{AtomicU64, Ordering}}};
 use tokio_util::sync::CancellationToken;
-use tokio::{process::Command, time::timeout};
+use tokio::{io, process::Command, time::timeout};
 
 use crate::config::{BackendTransport, ServerConfig};
 
@@ -25,16 +25,16 @@ pub fn error_code(e: &anyhow::Error) -> &'static str {
 pub type BackendClient = RunningService<RoleClient, Upstream>;
 #[derive(Clone)]
 pub struct Upstream {
-    dirty: Arc<AtomicBool>,
+    catalog_epoch: Arc<AtomicU64>,
     downstream: Option<Peer<RoleServer>>,
 }
 impl Upstream {
-    pub fn changed(&self) -> bool { self.dirty.swap(false, Ordering::AcqRel) }
+    pub fn catalog_epoch(&self) -> u64 { self.catalog_epoch.load(Ordering::Acquire) }
 }
 impl ClientHandler for Upstream {
     fn get_info(&self) -> ClientConfig { client_info() }
     async fn on_tool_list_changed(&self, _context: NotificationContext<RoleClient>) {
-        self.dirty.store(true, Ordering::Release);
+        self.catalog_epoch.fetch_add(1, Ordering::AcqRel);
         if let Some(peer) = &self.downstream { let _ = peer.notify_tool_list_changed().await; }
     }
 }
@@ -47,7 +47,7 @@ fn client_info() -> ClientConfig {
 
 /// One upstream connection per downstream session. No automatic application-level retry.
 async fn connect(server: &ServerConfig, ct: CancellationToken, downstream: Option<Peer<RoleServer>>) -> Result<(BackendClient, Option<Instant>)> {
-    let handler = Upstream { dirty: Arc::new(AtomicBool::new(false)), downstream };
+    let handler = Upstream { catalog_epoch: Arc::new(AtomicU64::new(0)), downstream };
     match &server.transport {
         BackendTransport::Stdio { command, args, cwd, env, inherit_env } => {
             let mut cmd = Command::new(command);
@@ -63,11 +63,26 @@ async fn connect(server: &ServerConfig, ct: CancellationToken, downstream: Optio
                 if let Some(value) = std::env::var_os(name) { cmd.env(name, value); }
             }
             cmd.envs(env);
-            let transport = TokioChildProcess::new(cmd).context(Diagnostic("STDIO_SPAWN_FAILED"))?;
+            // Do not let child processes retain the gateway's stderr/logfile handle.
+            // Drain their separate pipe without logging untrusted output or blocking the child.
+            let (transport, stderr) = TokioChildProcess::builder(cmd)
+                .stderr(std::process::Stdio::piped()).spawn().context(Diagnostic("STDIO_SPAWN_FAILED"))?;
+            if let Some(mut stderr) = stderr {
+                let cancel = ct.clone();
+                tokio::spawn(async move {
+                    let mut sink = io::sink();
+                    tokio::select! {
+                        _ = cancel.cancelled() => {},
+                        _ = io::copy(&mut stderr, &mut sink) => {},
+                    }
+                });
+            }
             Ok((handler.serve_with_ct(transport, ct).await.context(Diagnostic("MCP_INITIALIZE_FAILED"))?, None))
         }
         BackendTransport::Http { url, bearer_token_env, oauth } => {
-            let http = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build()?;
+            let http = reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .retry(reqwest::retry::never()).build()?;
             let mut expires_at = None;
             let token = if let Some(token_env) = bearer_token_env {
                 Some(std::env::var(token_env).context(Diagnostic("TOKEN_ENV_MISSING"))?)
@@ -89,7 +104,10 @@ async fn connect(server: &ServerConfig, ct: CancellationToken, downstream: Optio
                 }
                 Some(data.get("access_token").and_then(|v| v.as_str()).context("OAuth response missing access_token")?.to_owned())
             } else { None };
-            let mut config = StreamableHttpClientTransportConfig::with_uri(url.clone());
+            // rmcp otherwise replaces expired HTTP sessions and resends the original POST.
+            // Recovery belongs to the gateway, only for a later explicit stateless request.
+            let mut config = StreamableHttpClientTransportConfig::with_uri(url.clone())
+                .reinit_on_expired_session(false);
             if let Some(token) = token {
                 anyhow::ensure!(!token.is_empty(), "backend token is empty");
                 config = config.auth_header(token);
@@ -103,6 +121,7 @@ async fn connect(server: &ServerConfig, ct: CancellationToken, downstream: Optio
 pub struct Discovered {
     pub client: BackendClient,
     pub tools: Vec<Tool>,
+    pub catalog_epoch: u64,
     pub elapsed_ms: u64,
     pub cancellation: CancellationToken,
     pub expires_at: Option<Instant>,
@@ -116,8 +135,9 @@ pub async fn discover(server: &ServerConfig, limit: Duration, generation: &Cance
         _ = ct.cancelled() => Err(anyhow!(Diagnostic("MCP_STOPPED"))),
         result = timeout(limit, async {
         let (client,expires_at) = connect(server, ct.clone(), downstream).await?;
+        let catalog_epoch = client.service().catalog_epoch();
         let tools = list_tools(&client).await?;
-        Ok(Discovered { client, tools, elapsed_ms: start.elapsed().as_millis() as u64, cancellation: ct.clone(), expires_at })
+        Ok(Discovered { client, tools, catalog_epoch, elapsed_ms: start.elapsed().as_millis() as u64, cancellation: ct.clone(), expires_at })
         }) => result.map_err(|_| anyhow!(Diagnostic("MCP_DISCOVERY_TIMEOUT")))?,
     };
     if result.is_ok() { guard.disarm(); }
@@ -129,4 +149,17 @@ pub async fn list_tools(client: &BackendClient) -> Result<Vec<Tool>> {
     let tools = client.list_all_tools().await.context(Diagnostic("MCP_TOOL_LIST_FAILED"))?;
     anyhow::ensure!(tools.len() <= 5000, "backend tool inventory exceeds the 5000-tool safety cap");
     Ok(tools)
+}
+
+/// An expired HTTP session is terminal even for a stateful backend whose worker remains open.
+pub fn session_expired(error: &(dyn std::error::Error + 'static)) -> bool {
+    let mut source = Some(error);
+    while let Some(current) = source {
+        if matches!(current.downcast_ref::<StreamableHttpError<reqwest::Error>>(),
+                    Some(StreamableHttpError::SessionExpired)) {
+            return true;
+        }
+        source = current.source();
+    }
+    false
 }

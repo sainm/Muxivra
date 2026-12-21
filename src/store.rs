@@ -117,7 +117,7 @@ impl ConfigStore {
             config.servers.retain(|s| s.name != name);
             ensure!(count != config.servers.len(), "server not found");
             // Remove pins associated with the removed backend.
-            config.exposure.pinned_tools.retain(|name_or_alias| !name_or_alias.starts_with(&format!("{name}__")));
+            config.exposure.pinned_tools.retain(|name_or_alias| crate::catalog::alias_backend(name_or_alias) != Some(name));
             Ok(())
         })
     }
@@ -174,4 +174,22 @@ mod tests {
         assert!(old.is_cancelled());
         let _ = std::fs::remove_file(path);
     }
+    #[test]
+    fn deleting_backend_preserves_pins_for_similarly_named_backend() {
+        let tmp = std::env::temp_dir().join(format!("muxivra-pins-{}-{}.yaml", std::process::id(), SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()));
+        let a = crate::catalog::public_alias("local", "_inspect");
+        let b = crate::catalog::public_alias("local_", "inspect");
+        std::fs::write(&tmp, serde_json::to_vec(&serde_json::json!({
+            "exposure": {"mode": "hybrid", "pinned_tools": [a, b]},
+            "servers": [
+                {"name":"local","connection":{"transport":"stdio","command":"fixture"}},
+                {"name":"local_","connection":{"transport":"stdio","command":"fixture"}}
+            ]
+        })).unwrap()).unwrap();
+        let store = ConfigStore::load(&tmp).unwrap();
+        let next = store.delete_server(&store.snapshot().revision, "local").unwrap();
+        assert_eq!(next.config.exposure.pinned_tools, vec![b]);
+        std::fs::remove_file(tmp).unwrap();
+    }
+
 }

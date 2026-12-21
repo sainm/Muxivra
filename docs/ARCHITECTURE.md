@@ -29,8 +29,12 @@ Per-client sessions remain separate. Start enables and probes a service; stop
 disables the registration and cancels tracked connections; restart rotates the
 generation and probes, preserving configuration. New client sessions connect
 on demand. Do not silently reconnect a stateful backend or replay uncertain writes.
+HTTP clients do not automatically send a failed operation to a replacement session.
+Stdio backend stderr is drained separately, not inherited or logged, to avoid
+retaining the gateway's log handle or logging untrusted backend diagnostics.
 The catalog refreshes on notification or a configurable TTL; upstream tool-list
-notifications are forwarded to downstream. Background polling is configurable,
+notifications are forwarded to downstream. Known tool lookups and calls check
+the catalog generation and don't use a stale definition if a refresh fails. Background polling is configurable,
 enabled for HTTP by default, opt-in for stdio. Management reports last-observed
 availability and schema inventory, not a guarantee of tool correctness. Direct exposure fails if over budget instead
 of silently dropping tools. The client's built-in tools also count toward its
@@ -57,3 +61,9 @@ privileged (can configure local subprocess commands); keep it private.
 - Client config preview never enables a backend or copies inline environment/
   HTTP header credentials; review the output before registration. Export registers
   only Muxivra, not individual upstreams.
+
+Names beginning with an underscore now use the namespaced fallback alias, so
+aliases remain unambiguous for backend names ending with an underscore. Review
+and reselect affected hybrid pins and compatibility-session alias allowlists
+using the current tool inventory. Strict tool grants use stable backend and
+original tool names and do not depend on public alias spelling.

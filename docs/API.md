@@ -176,24 +176,69 @@ unauthenticated loopback deployments must explicitly set both
 `data_token_env: null` and `allow_unauthenticated_local: true`.
 Stdio does not require a data-plane token.
 
-`GET /api/v1/sessions` returns gateway session IDs, optional restrictions,
-and last-observed upstream connection states. A session ID is also returned in
+`GET /api/v1/sessions` returns gateway session IDs, `policy_version`,
+`strict`, optional `binding` and `policy`, and last-observed upstream
+connection states. A session ID is also returned in
 `search_tools.structuredContent.gateway_session_id` and initialization instructions.
 Server health observations are independent from those connection states; a successful
 probe does not prove a stateful session is alive.
 
-`PUT /api/v1/sessions/{id}/policy` sets a runtime-only restriction (admin bearer
-required; no config revision because this is not a persisted config update):
+`PUT /api/v1/sessions/{id}/policy` requires the admin bearer and stores a
+runtime-only restriction. The persistent config revision does not apply. For
+a compatibility session, an alias-based restriction still works:
+
 ```json
 {"tools":["knowledge__search_documents"],"resources":[],"prompts":[]}
 ```
-All three lists are allowlists; omitted resources/prompts deny access. This is an
-intersection with the global allowlist, not permission elevation. An empty policy
-denies everything. Use another policy to change stages. Restrictions are removed
-only when the session ends. Set the policy before dispatching work. Already
-dispatched operations cannot be undone. Global policy changes take effect for
-subsequent requests without dropping unchanged connections. Transport replacement,
-stop and restart revoke the old generation.
+
+For task/phase isolation set `gateway.default_session_deny: true` and restart
+Muxivra before starting client sessions. HTTP frontends then require a data
+bearer. A new session starts at version 0 with no backend access. Have a
+trusted application bind the session via the admin API before dispatching work:
+
+```json
+{
+  "expected_version": 0,
+  "binding": {
+    "task_id": "RUN-42",
+    "phase": "execute",
+    "upstreams": ["test-browser"],
+    "tool_grants": [
+      {
+        "backend": "test-browser",
+        "name": "perform_approved_step",
+        "required_arguments": {"browser_id": "test-browser-42"}
+      }
+    ]
+  }
+}
+```
+
+Names in `tool_grants` are the stable backend registration name and original
+tool name. Alias-based `tools` must be omitted or empty in strict mode.
+`resources` and `prompts` are exact namespaced identifiers, denied when
+omitted, and accessible only on assigned upstreams. All grants intersect
+global permissions. Strict mode rejects a missing `expected_version` (428), a
+stale version or task reassignment (409), or a missing/invalid binding (400).
+The response includes the new `policy_version`; use it for the next phase.
+Compatibility clients may also pass an expected version. Open a new session
+for each task. Use an empty `upstreams` array to revoke all access.
+
+An operation queued under the old phase is checked again at dispatch and
+rejected if the policy version changed. Already dispatched operations are
+not undone; verify outcomes before retrying an uncertain operation. Retained
+result pages from an earlier strict phase are not accessible after a phase
+change. Global policy changes take effect for subsequent requests without
+dropping unchanged connections. Transport replacement, stop and restart
+revoke the old generation.
+
+`required_arguments` matches exact JSON values at the top level of the
+validated input, but it is not a sandbox. An upstream that ignores the
+parameter, runs arbitrary code, or lets a tool select a browser through
+another route is not isolated by this setting. Use a dedicated test backend
+bound to the assigned browser and expose only the operations that backend
+actually constrains. Keep upstream credentials and admin bearer out of
+argument restrictions; the management API returns the configured binding.
 
 Search mode lists only three gateway tools without starting backends. A search
 can use a previously probed catalog without opening a session connection; an
@@ -211,8 +256,6 @@ explicit oversize error instead of truncating data. Individual tool definitions
 are limited to 64 KiB; direct/hybrid visible definitions have a 256 KiB total budget.
 
 Set MUXIVRA_AUDIT_PATH to enable optional sanitized JSONL events, rotating at 1 MiB with one previous file. The API recent-event ring is still runtime-only; inspect the files for prior runs. Persistence is best effort, not a durable compliance audit.
-
-For strict phase isolation at initialization set gateway.default_session_deny: true. New sessions then start with an empty restriction; an administrator grants a phase by the session ID in initialize instructions before any operation is dispatched.
 
 For client-credentials backends, when the provider returns numeric
 `expires_in`, the gateway tracks a conservative expiry time. A stateless

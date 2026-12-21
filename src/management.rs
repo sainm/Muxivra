@@ -272,12 +272,62 @@ async fn sessions(State(state): State<Management>) -> Json<Value> {
     }
     Json(json!({"sessions":sessions}))
 }
-async fn session_policy(State(state): State<Management>, Path(id): Path<u64>, Json(policy): Json<crate::runtime::SessionPolicy>) -> Response {
-    if policy.tools.len() + policy.resources.len() + policy.prompts.len() > 5000 {
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SessionPolicyUpdate {
+    expected_version: Option<u64>,
+    binding: Option<crate::runtime::PhaseBinding>,
+    #[serde(default)]
+    tools: Vec<String>,
+    #[serde(default)]
+    resources: Vec<String>,
+    #[serde(default)]
+    prompts: Vec<String>,
+}
+
+fn valid_policy_key(s: &str, maximum: usize) -> bool {
+    !s.trim().is_empty() && s.len() <= maximum && !s.chars().any(char::is_control)
+}
+
+fn validate_binding(binding: &crate::runtime::PhaseBinding, snapshot: &Snapshot) -> bool {
+    if !valid_policy_key(&binding.task_id,128) || !valid_policy_key(&binding.phase,128) || binding.upstreams.len() > 64 {
+        return false;
+    }
+    let active: std::collections::BTreeMap<_,_> = snapshot.config.servers.iter()
+        .filter(|s| s.enabled).map(|s| (s.name.as_str(), s)).collect();
+    if !binding.upstreams.iter().all(|backend| active.contains_key(backend.as_str())) { return false; }
+    let mut pairs = std::collections::BTreeSet::new();
+    binding.tool_grants.iter().all(|grant| {
+        pairs.insert((grant.backend.as_str(),grant.name.as_str()))
+            && binding.upstreams.contains(&grant.backend)
+            && valid_policy_key(&grant.name,1024)
+            && active.get(grant.backend.as_str()).is_some_and(|backend| backend.permits(&grant.name))
+            && grant.required_arguments.len() <= 32
+            && grant.required_arguments.keys().all(|key| valid_policy_key(key,128))
+    })
+}
+
+async fn session_policy(State(state): State<Management>, Path(id): Path<u64>, Json(request): Json<SessionPolicyUpdate>) -> Response {
+    use crate::runtime::{PolicyError, SessionPolicy};
+    let SessionPolicyUpdate { expected_version, binding, tools, resources, prompts } = request;
+    if tools.len() + resources.len() + prompts.len() + binding.as_ref().map_or(0, |b| b.tool_grants.len()) > 5000 {
         return error(StatusCode::BAD_REQUEST,"POLICY_TOO_LARGE","Limit session policy to 5000 entries");
     }
-    if state.store.sessions.set(id, policy) {
-        state.store.sessions.notify(Some(id));
-        Json(json!({"session_id":id,"applies_to":"next_request","reconnect_required":false})).into_response()
-    } else { error(StatusCode::NOT_FOUND,"SESSION_NOT_FOUND","Unknown or closed gateway session") }
+    if let Some(binding) = &binding {
+        if !validate_binding(binding,&state.store.snapshot()) {
+            return error(StatusCode::BAD_REQUEST,"INVALID_BINDING","Use distinct permitted tools on explicitly assigned enabled backends");
+        }
+    }
+    match state.store.sessions.replace_policy(id, expected_version, SessionPolicy { tools, resources, prompts }, binding) {
+        Ok(version) => {
+            state.store.audit.record("session_policy_changed",None,"ok");
+            state.store.sessions.notify(Some(id));
+            Json(json!({"session_id":id,"policy_version":version,"applies_to":"next_request","reconnect_required":false})).into_response()
+        }
+        Err(PolicyError::NoSession) => error(StatusCode::NOT_FOUND,"SESSION_NOT_FOUND","Unknown or closed gateway session"),
+        Err(PolicyError::VersionRequired) => error(StatusCode::PRECONDITION_REQUIRED,"POLICY_VERSION_REQUIRED","Strict phase updates require expected_version from the sessions API"),
+        Err(PolicyError::VersionConflict) => error(StatusCode::CONFLICT,"POLICY_VERSION_CONFLICT","Reload session policy and review before retrying"),
+        Err(PolicyError::InvalidMode) => error(StatusCode::BAD_REQUEST,"INVALID_POLICY_MODE","Strict sessions require a binding and prohibit tool aliases; compatibility sessions do not accept a binding"),
+        Err(PolicyError::TaskConflict) => error(StatusCode::CONFLICT,"SESSION_TASK_CONFLICT","A strict session cannot be reassigned to another task; open a new session"),
+    }
 }

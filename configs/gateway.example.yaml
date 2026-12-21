@@ -10,7 +10,8 @@ gateway:
   catalog_refresh_secs: 30
   # Supply an independent environment token (24+ characters).
   data_token_env: MUXIVRA_DATA_TOKEN
-  # Set true for deny-by-default session phase assignment through the admin API.
+  # Set true when a trusted application uses task/phase bindings and versioned grants.
+  # New sessions then deny requests until the application has assigned the task through the admin API.
   default_session_deny: false
 exposure:
   mode: search

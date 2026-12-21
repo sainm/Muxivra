@@ -31,6 +31,7 @@ pub struct GatewayConfig {
     pub catalog_refresh_secs: u64,
     pub data_token_env: Option<String>,
     pub allow_unauthenticated_local: bool,
+    /// Opt in to strict phase policy: deny until an administrator binds a task and policy version.
     pub default_session_deny: bool,
 }
 impl Default for GatewayConfig {
@@ -139,6 +140,8 @@ impl Config {
         ensure!(self.gateway.health_interval_secs == 0 || (5..=3600).contains(&self.gateway.health_interval_secs), "health interval must be zero or 5..=3600 seconds");
         ensure!((1..=3600).contains(&self.gateway.catalog_refresh_secs), "catalog refresh interval must be 1..=3600 seconds");
         ensure!(self.gateway.transport != FrontTransport::Http || self.gateway.data_token_env.is_some() || self.gateway.allow_unauthenticated_local, "HTTP requires a data token or explicit allow_unauthenticated_local");
+        ensure!(!self.gateway.default_session_deny || self.gateway.transport != FrontTransport::Http || self.gateway.data_token_env.is_some(),
+            "strict phase mode requires an HTTP data-plane token");
         if let Some(env) = &self.gateway.data_token_env { ensure!(!env.trim().is_empty(), "empty data token environment name"); }
         ensure!((1..=120).contains(&self.gateway.connect_timeout_secs), "connect timeout must be 1..=120 seconds");
         ensure!((1..=1800).contains(&self.gateway.call_timeout_secs), "call timeout must be 1..=1800 seconds");
@@ -215,6 +218,19 @@ mod tests {
         assert!(!c.servers[0].permits("write"));
         c.servers[0].enabled = false;
         assert!(!c.servers[0].permits("read"));
+    }
+    #[test]
+    fn strict_phase_http_requires_authenticated_data_plane() {
+        let mut c: Config = serde_yaml::from_str("{}").unwrap();
+        c.gateway.default_session_deny = true;
+        c.gateway.allow_unauthenticated_local = true;
+        c.gateway.data_token_env = None;
+        assert!(c.validate().is_err());
+        c.gateway.transport = FrontTransport::Stdio;
+        assert!(c.validate().is_ok());
+        c.gateway.transport = FrontTransport::Http;
+        c.gateway.data_token_env = Some("MUXIVRA_DATA_TOKEN".into());
+        assert!(c.validate().is_ok());
     }
     #[test]
     fn refuse_non_loopback_and_http_credentials() {

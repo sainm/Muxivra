@@ -29,7 +29,7 @@ paths:
                       $ref: '#/components/schemas/SessionStatus'
   /api/v1/sessions/{id}/policy:
     put:
-      summary: Restrict one session without restarting upstream connections
+      summary: Replace the runtime policy for one session
       operationId: put_session_policy
       parameters:
       - name: id
@@ -41,12 +41,28 @@ paths:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/SessionPolicy'
+              $ref: '#/components/schemas/SessionPolicyUpdate'
       responses:
         '200':
-          description: Policy applied to subsequent requests
+          description: Policy atomically replaced; returns the new policy_version
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [session_id, policy_version, applies_to, reconnect_required]
+                properties:
+                  session_id: {type: integer, minimum: 1}
+                  policy_version: {type: integer, minimum: 1}
+                  applies_to: {const: next_request}
+                  reconnect_required: {const: false}
+        '400':
+          description: Invalid policy or binding
         '404':
           description: Unknown or closed session
+        '409':
+          description: Policy version does not match or an existing task would change
+        '428':
+          description: Strict mode requires expected_version
   /healthz:
     get:
       summary: Gateway process liveness
@@ -620,11 +636,56 @@ components:
         tools: {type: array, items: {type: string}}
         resources: {type: array, items: {type: string}}
         prompts: {type: array, items: {type: string}}
+    ToolGrant:
+      type: object
+      additionalProperties: false
+      required: [backend, name]
+      properties:
+        backend: {type: string, minLength: 1, maxLength: 24}
+        name: {type: string, minLength: 1, maxLength: 1024}
+        required_arguments:
+          type: object
+          maxProperties: 32
+          additionalProperties: true
+    PhaseBinding:
+      type: object
+      additionalProperties: false
+      required: [task_id, phase, upstreams]
+      properties:
+        task_id: {type: string, minLength: 1, maxLength: 128}
+        phase: {type: string, minLength: 1, maxLength: 128}
+        upstreams:
+          type: array
+          maxItems: 64
+          items: {type: string}
+        tool_grants:
+          type: array
+          maxItems: 5000
+          items:
+            $ref: '#/components/schemas/ToolGrant'
+    SessionPolicyUpdate:
+      type: object
+      additionalProperties: false
+      dependentRequired:
+        binding: [expected_version]
+      properties:
+        expected_version: {type: integer, minimum: 0, description: Required in strict mode.}
+        binding:
+          $ref: '#/components/schemas/PhaseBinding'
+        tools: {type: array, items: {type: string}, description: Alias allowlist for compatibility mode only.}
+        resources: {type: array, items: {type: string}}
+        prompts: {type: array, items: {type: string}}
     SessionStatus:
       type: object
-      required: [id, policy, backends]
+      required: [id, policy, policy_version, strict, binding, backends]
       properties:
         id: {type: integer}
+        policy_version: {type: integer, minimum: 0}
+        strict: {type: boolean}
+        binding:
+          anyOf:
+          - $ref: '#/components/schemas/PhaseBinding'
+          - type: 'null'
         policy:
           anyOf:
           - $ref: '#/components/schemas/SessionPolicy'

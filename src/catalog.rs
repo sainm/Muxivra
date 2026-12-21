@@ -30,13 +30,24 @@ pub type Catalog = BTreeMap<String, Entry>;
 
 pub fn public_alias(server: &str, original: &str) -> String {
     let normal = format!("{server}__{original}");
-    if normal.len() <= 64 && !original.starts_with("x_") && !original.is_empty()
+    // A readable suffix cannot start with an underscore; this makes the right
+    // edge of the delimiter unambiguous even if the server name ends in "_".
+    if normal.len() <= 64 && !original.starts_with("x_") && !original.starts_with('_') && !original.is_empty()
         && original.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-') {
         return normal;
     }
     let digest = Sha256::digest(original.as_bytes());
     let hash: String = digest[..16].iter().map(|b| format!("{b:02x}")).collect();
     format!("{server}__x_{hash}")
+}
+
+/// Backend names cannot contain a double underscore. Tool suffixes cannot start
+/// with an underscore, so the first underscore run of length >= 2 ends the prefix.
+pub fn alias_backend(alias: &str) -> Option<&str> {
+    let start = alias.find("__")?;
+    let end = start + alias[start..].bytes().take_while(|b| *b == b'_').count();
+    let backend = &alias[..end - 2];
+    (!backend.is_empty() && !alias[end..].is_empty()).then_some(backend)
 }
 
 pub fn add_tools(catalog: &mut Catalog, server: &ServerConfig, tools: Vec<Tool>) -> Result<()> {
@@ -243,5 +254,9 @@ mod tests {
         assert_eq!(search(&catalog,"large__tool_451",None,1)[0]["name"],"large__tool_451");
         assert!(public_alias("large",&"a".repeat(200)).len() <= 64);
         assert_ne!(public_alias("large","a/b"),public_alias("large","a_b"));
+        assert_ne!(public_alias("alpha", "_echo"), public_alias("alpha_", "echo"));
+        assert_eq!(alias_backend(&public_alias("alpha", "_echo")), Some("alpha"));
+        assert_eq!(alias_backend(&public_alias("alpha_", "echo")), Some("alpha_"));
+        assert_eq!(alias_backend(&public_alias("_alpha", "echo__name")), Some("_alpha"));
     }
 }
