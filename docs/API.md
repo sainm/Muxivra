@@ -211,3 +211,5 @@ explicit oversize error instead of truncating data. Individual tool definitions
 are limited to 64 KiB; direct/hybrid visible definitions have a 256 KiB total budget.
 
 Set MUXIVRA_AUDIT_PATH to enable optional sanitized JSONL events, rotating at 1 MiB with one previous file. The API recent-event ring is still runtime-only; inspect the files for prior runs. Persistence is best effort, not a durable compliance audit.
+
+For strict phase isolation at initialization set gateway.default_session_deny: true. New sessions then start with an empty restriction; an administrator grants a phase by the session ID in initialize instructions before any operation is dispatched.

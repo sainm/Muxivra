@@ -10,6 +10,43 @@ servers:
 security:
 - AdminBearer: []
 paths:
+  /api/v1/sessions:
+    get:
+      summary: Runtime session status and restrictions
+      operationId: get_sessions
+      responses:
+        '200':
+          description: Active gateway sessions and last-observed backend states
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [sessions]
+                properties:
+                  sessions:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/SessionStatus'
+  /api/v1/sessions/{id}/policy:
+    put:
+      summary: Restrict one session without restarting upstream connections
+      operationId: put_session_policy
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema: {type: integer, minimum: 1}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SessionPolicy'
+      responses:
+        '200':
+          description: Policy applied to subsequent requests
+        '404':
+          description: Unknown or closed session
   /healthz:
     get:
       summary: Gateway process liveness
@@ -489,6 +526,7 @@ components:
         allowed_resources:
           type: array
           items: *id002
+        reconnect_stateless: {type: boolean, default: false}
         allowed_prompts:
           type: array
           items: *id002
@@ -574,6 +612,26 @@ components:
       - revision
       - applies_to
       - reconnect_required
+    SessionPolicy:
+      type: object
+      required: [tools]
+      additionalProperties: false
+      properties:
+        tools: {type: array, items: {type: string}}
+        resources: {type: array, items: {type: string}}
+        prompts: {type: array, items: {type: string}}
+    SessionStatus:
+      type: object
+      required: [id, policy, backends]
+      properties:
+        id: {type: integer}
+        policy:
+          anyOf:
+          - $ref: '#/components/schemas/SessionPolicy'
+          - type: 'null'
+        backends:
+          type: object
+          additionalProperties: {type: string}
     Policy:
       type: object
       properties:

@@ -75,9 +75,10 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
 fn error(status: StatusCode, code: &str, message: &str) -> Response {
     (status, Json(json!({"error":{"code":code,"message":message}}))).into_response()
 }
-fn change_response(result: Result<Snapshot,StoreError>) -> Response {
+fn change_response(result: Result<Snapshot,StoreError>) -> Response { change_response_with_reconnect(result,false) }
+fn change_response_with_reconnect(result: Result<Snapshot,StoreError>, reconnect: bool) -> Response {
     match result {
-        Ok(snapshot) => Json(json!({"revision":snapshot.revision,"applies_to":"live_policy_new_transport_sessions","reconnect_required":false})).into_response(),
+        Ok(snapshot) => Json(json!({"revision":snapshot.revision,"applies_to":if reconnect {"new_transport_sessions"} else {"live_policy"},"reconnect_required":reconnect})).into_response(),
         Err(StoreError::Conflict) => error(StatusCode::CONFLICT,"REVISION_CONFLICT","Reload configuration and retry after review"),
         Err(StoreError::Invalid(e)) => error(StatusCode::BAD_REQUEST,"INVALID_CONFIG",&e),
         Err(StoreError::Io) => error(StatusCode::INTERNAL_SERVER_ERROR,"CONFIG_WRITE_FAILED","Configuration was not changed"),
@@ -119,9 +120,10 @@ async fn put_server(State(state): State<Management>, Path(name): Path<String>, h
     Json(server): Json<ServerConfig>) -> Response {
     if name != server.name { return error(StatusCode::BAD_REQUEST,"NAME_MISMATCH","URL name must equal body name"); }
     let expected = match revision(&headers) { Ok(r) => r.to_owned(), Err(e) => return e };
+    let reconnect = !state.store.snapshot().config.servers.iter().any(|s| s.same_connection(&server));
     // The local filesystem writes and config checks are moved off the async executor.
     match tokio::task::spawn_blocking(move || state.store.put_server(&expected, server)).await {
-        Ok(result) => change_response(result),
+        Ok(result) => change_response_with_reconnect(result,reconnect),
         Err(_) => error(StatusCode::INTERNAL_SERVER_ERROR,"CONFIG_WRITE_FAILED","Configuration worker failed"),
     }
 }
@@ -204,7 +206,7 @@ async fn export_config(State(state): State<Management>, Path(format): Path<Strin
     if snapshot.config.gateway.transport != crate::config::FrontTransport::Http {
         return error(StatusCode::BAD_REQUEST,"HTTP_REQUIRED","This export registers the HTTP gateway; select HTTP frontend");
     }
-    match migration::export_gateway(&format,&format!("http://{}/mcp", snapshot.config.gateway.listen),snapshot.config.gateway.data_token_env.is_some()) {
+    match migration::export_gateway(&format,&format!("http://{}/mcp", snapshot.config.gateway.listen),snapshot.config.gateway.data_token_env.as_deref()) {
         Ok(value) => Json(value).into_response(),
         Err(_) => error(StatusCode::BAD_REQUEST,"INVALID_FORMAT","Use vscode, claude or codex")
     }

@@ -8,7 +8,7 @@ The frontend uses legacy session-mode Streamable HTTP (2025-03-26 through
 
 - **config/store**: strict YAML, bounded config, compare-and-swap persisted updates.
 - **gateway/backend**: one upstream connection per backend per downstream session,
-  capped discovery fanout, session-serialized calls, no application replay.
+  capped discovery fanout, per-backend serialized tool calls, no application replay.
 - **catalog**: allowlist and safe aliases, BM25 over tool definitions with CJK
   unigram/bigram tokenization, direct/search/hybrid, schema validation.
 - **health**: registered server state and active protocol-level probes.
@@ -37,14 +37,13 @@ of silently dropping tools. The client's built-in tools also count toward its
 own quota, so configure a smaller gateway budget.
 
 Localhost is not an authentication boundary for untrusted local programs.
-The MCP data endpoint is local-only and can require its own distinct bearer token; it never uses the management token automatically; grant only needed backend operations. For deployment with
+The MCP data endpoint is local-only and requires its own distinct bearer token by default; it never uses the management token automatically; grant only needed backend operations. For deployment with
 untrusted users/processes or remote access add authenticating data-plane policy,
 identity isolation, and review the threat model first. The admin token is
 privileged (can configure local subprocess commands); keep it private.
 
 ## Runtime and policy
-- Lifecycle generation tokens are tied to each registered backend. Changes to a
-  backend configuration cancel all its old sessions and probes. Restart rotates
+- Lifecycle generation tokens are tied to each registered backend. Transport or enabled-state changes cancel old connections and probes; live authorization changes do not. Restart rotates
   the generation without altering persisted configuration revision.
 - A management probe is an isolated connection and does not execute business
   tools. Stopping a remote server disconnects Muxivra; it cannot shut down the
@@ -52,10 +51,9 @@ privileged (can configure local subprocess commands); keep it private.
   best-effort; external side effects and separately spawned process trees cannot
   be guaranteed reversible.
 - Atomic policy updates set exposure and explicit per-server tool allowlists.
-  Reconnect after policy changes. No phase orchestration or AI required inside
-  Muxivra. A client may store its own reusable policies.
+  Per-session restrictions intersect global permission and take effect on the next request. No phase orchestration or AI required inside Muxivra. A client may store its own reusable policies.
 - Recent audit events contain only event kind, backend name, time and outcome;
-  no tool arguments/results/credentials. In-memory ring retains 1024 events.
+  no tool arguments/results/credentials. In-memory ring retains 1024 events; optional rotating sanitized JSONL files persist events.
 - Client config preview never enables a backend or copies inline environment/
   HTTP header credentials; review the output before registration. Export registers
   only Muxivra, not individual upstreams.

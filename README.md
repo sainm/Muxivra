@@ -26,6 +26,7 @@ then run:
 ```bash
 cp configs/gateway.example.yaml gateway.yaml
 export MUXIVRA_ADMIN_TOKEN="$(openssl rand -hex 32)"
+export MUXIVRA_DATA_TOKEN="$(openssl rand -hex 32)"
 ./target/release/muxivra --config gateway.yaml --check
 ./target/release/muxivra --config gateway.yaml
 ```
@@ -37,6 +38,8 @@ Copy-Item configs/gateway.example.yaml gateway.yaml
 $bytes = [byte[]]::new(32)
 [System.Security.Cryptography.RandomNumberGenerator]::Fill($bytes)
 $env:MUXIVRA_ADMIN_TOKEN = [Convert]::ToHexString($bytes)
+[System.Security.Cryptography.RandomNumberGenerator]::Fill($bytes)
+$env:MUXIVRA_DATA_TOKEN = [Convert]::ToHexString($bytes)
 .\target\release\muxivra.exe --config gateway.yaml --check
 .\target\release\muxivra.exe --config gateway.yaml
 ```
@@ -58,7 +61,9 @@ servers through the protected management API or edit the YAML before launch.
 - Runtime events: `GET /api/v1/events`
 - Policy: `PUT /api/v1/policy`
 - Configuration conversion: import preview and client export
-- Optional MCP data-plane bearer token, independent of administration
+- MCP data-plane bearer token required by default, independent of administration
+- Session inventory: `GET /api/v1/sessions`
+- Live per-session restrictions: `PUT /api/v1/sessions/{id}/policy`
 
 Read [Management API](docs/API.md) and [OpenAPI contract](docs/openapi.yaml) for authentication and revision-based updates.
 
@@ -68,7 +73,7 @@ Distribute the pinned native binary alongside Hisha; the VS Code extension host
 starts and stops its own process, selects a free loopback port before startup,
 supplies a per-process management token, and polls the API. Do not expose the
 admin token to a webview or model. The extension should manage its own child
-process lifecycle and open a fresh MCP session after configuration changes.
+process lifecycle and open a fresh MCP session after transport changes. Live policy changes do not require reconnecting.
 The gateway also supports a stdio frontend through configuration; the admin API
 still listens on the configured loopback port. The sample
 [TypeScript client](examples/hisha-client.ts) illustrates config and health calls.

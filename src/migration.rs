@@ -77,9 +77,10 @@ pub fn preview(request: ImportRequest) -> Result<Value> {
     }
     Ok(json!({"servers":servers,"skipped":skipped,"warnings":warnings,"preview_only":true}))
 }
-pub fn export_gateway(format: &str, url: &str, authenticated: bool) -> Result<Value> {
+pub fn export_gateway(format: &str, url: &str, token_env: Option<&str>) -> Result<Value> {
     // Export the gateway itself, not the original upstreams; keep only one client registration.
-    let token = "MUXIVRA_DATA_TOKEN";
+    let authenticated = token_env.is_some();
+    let token = token_env.unwrap_or("MUXIVRA_DATA_TOKEN");
     let result = match format {
         "vscode" => {
             let mut server = json!({"type":"http","url":url});
@@ -113,7 +114,7 @@ mod tests {
         assert_eq!(v["servers"][0]["allow_all_tools"],false);
         assert!(!v.to_string().contains("DO_NOT_IMPORT"));
         assert_eq!(v["skipped"].as_array().unwrap().len(),1);
-        let t = export_gateway("codex","http://127.0.0.1:8080/mcp",true).unwrap();
-        assert!(t["content"].as_str().unwrap().contains("bearer_token_env_var"));
+        let t = export_gateway("codex","http://127.0.0.1:8080/mcp",Some("CUSTOM_TOKEN")).unwrap();
+        assert!(t["content"].as_str().unwrap().contains("CUSTOM_TOKEN"));
     }
 }

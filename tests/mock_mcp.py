@@ -35,6 +35,8 @@ def handle(req, state):
             state["count"] += params.get("arguments", {})["value"]
             if params.get("arguments", {})["value"] == 9: state["dynamic"] = True; state["notify"] = True
             result = {"content": [{"type":"text","text":str(state["count"])}], "structuredContent":{"count":state["count"]},"isError":False}
+        elif name == "tool_000":
+            result = {"content":[{"type":"text","text":"日本語" * 20000}],"isError":False}
         else:
             result = {"content": [{"type":"text","text":name}], "isError":False}
     elif method == "resources/list":
@@ -107,7 +109,10 @@ class Handler(BaseHTTPRequestHandler):
 if __name__ == "__main__":
     p = argparse.ArgumentParser()
     p.add_argument("--http",type=int)
+    p.add_argument("--marker")
     args=p.parse_args()
+    if args.marker:
+        with open(args.marker,"a",encoding="utf-8") as f: f.write("start\n")
     if args.http:
         ThreadingHTTPServer(("127.0.0.1",args.http),Handler).serve_forever()
     else:

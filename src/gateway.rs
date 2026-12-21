@@ -39,7 +39,7 @@ pub struct Gateway {
     next_result: std::sync::atomic::AtomicU64,
 }
 impl Gateway {
-    pub fn new(store: Arc<ConfigStore>) -> Self { let snapshot = store.snapshot(); let id = store.sessions.register(); Self { snapshot, store, session: Mutex::new(Session::default()), id, results: Default::default(), next_result: Default::default() } }
+    pub fn new(store: Arc<ConfigStore>) -> Self { let snapshot = store.snapshot(); let id = store.sessions.register(); if snapshot.config.gateway.default_session_deny { store.sessions.set(id,Default::default()); } Self { snapshot, store, session: Mutex::new(Session::default()), id, results: Default::default(), next_result: Default::default() } }
 
     fn active(&self, server: &str) -> bool {
         self.snapshot.generations.get(server).is_some_and(|g| !g.0.is_cancelled())
@@ -101,8 +101,12 @@ impl Gateway {
         let current = self.store.snapshot();
         let token = &self.snapshot.generations.get(&server.name)?.0;
         self.store.sessions.backend(self.id,&server.name,"connecting");
-        match backend::discover(server,current.config.connect_timeout(),token,Some(peer)).await {
-            Ok(value) if !token.is_cancelled() => {
+        let result = backend::discover(server,current.config.connect_timeout(),token,Some(peer)).await;
+        self.adopt_discovery(session,server,&current,result)
+    }
+    fn adopt_discovery(&self, session: &mut Session, server: &ServerConfig, current: &Snapshot, result: anyhow::Result<backend::Discovered>) -> Option<Arc<BackendClient>> {
+        match result {
+            Ok(value) if self.active(&server.name) => {
                 if Self::add_inventory(session,server,value.tools.clone()).is_err() {
                     self.store.sessions.backend(self.id,&server.name,"catalog_conflict");
                     return None;
@@ -112,6 +116,20 @@ impl Gateway {
                 session.clients.insert(server.name.clone(),client.clone());
                 session.failures.remove(&server.name);
                 self.store.sessions.backend(self.id,&server.name,"connected");
+                // Monitor closure independently of the next MCP request, without retaining the client.
+                let weak = Arc::downgrade(&client);
+                let store = self.store.clone();
+                let id = self.id;
+                let name = server.name.clone();
+                let generation = self.snapshot.generations[&name].0.clone();
+                tokio::spawn(async move {
+                    loop {
+                        tokio::time::sleep(Duration::from_secs(2)).await;
+                        let Some(client) = weak.upgrade() else { break };
+                        if generation.is_cancelled() { store.sessions.backend(id,&name,"revoked"); break; }
+                        if client.is_closed() { store.sessions.backend(id,&name,"closed"); break; }
+                    }
+                });
                 Some(client)
             }
             _ => {
@@ -131,6 +149,7 @@ impl Gateway {
         let stale = session.last_revision != current.revision || session.last_policy != policy || !session.initialized || changed || session.last_discovery.is_none_or(|t| t.elapsed() >= Duration::from_secs(current.config.gateway.catalog_refresh_secs));
         if !stale { return; }
         let mut tasks = Vec::new();
+        let mut missing = Vec::new();
         for server in &current.config.servers {
             if !self.backend_allowed(server) { continue; }
             if let Some(client) = session.clients.get(&server.name) {
@@ -139,10 +158,21 @@ impl Gateway {
                 let _ = Self::add_inventory(session,server,tools);
             } else {
                 // An uncached backend needs discovery; retain its first connection for stateful use.
-                let _ = self.connect_backend(session,server,peer.clone()).await;
+                let retry = session.failures.get(&server.name).is_none_or(|(when,attempts)| server.reconnect_stateless && when.elapsed() >= Duration::from_secs(2u64.pow((*attempts).min(6))));
+                if retry {
+                    self.store.sessions.backend(self.id,&server.name,"connecting");
+                    missing.push((server.clone(),self.snapshot.generations[&server.name].0.clone()));
+                }
             }
         }
         let limit = current.config.connect_timeout();
+        let mut discovered = stream::iter(missing).map(|(server,token)| {
+            let peer = peer.clone();
+            async move { let result = backend::discover(&server,limit,&token,Some(peer)).await; (server,result) }
+        }).buffer_unordered(4);
+        while let Some((server,result)) = discovered.next().await {
+            self.adopt_discovery(session,&server,&current,result);
+        }
         let mut results = stream::iter(tasks).map(|(server,client)| async move {
             (server,timeout(limit,backend::list_tools(&client)).await)
         }).buffer_unordered(4);
@@ -173,7 +203,7 @@ impl Gateway {
             .filter(|s| s.permits(&entry.original)).ok_or_else(|| Self::invalid("Unknown or unauthorized tool"))?;
         let Some(client) = self.connect_backend(&mut session,server,context.peer.clone()).await else { return Ok(Self::error("Backend unavailable; stateful connections require a new MCP session")); };
         let entry = session.catalog.get(name).filter(|e| self.permitted_now(e)).ok_or_else(|| Self::invalid("Unknown or unauthorized tool"))?;
-        if let Err(e) = catalog::validate_arguments(&entry.tool, &args) { return Ok(Self::error(e.to_string())); }
+        if let Err(e) = entry.validate(&args) { return Ok(Self::error(e.to_string())); }
         if client.is_closed() { return Ok(Self::error("Backend session closed; open a new MCP session")); }
         let entry = entry.clone();
         let gate = session.gates.entry(server.name.clone()).or_default().clone();
@@ -193,6 +223,7 @@ impl Gateway {
         };
         match result {
             Ok(Ok(CallToolResponse::Complete(value))) => {
+                self.store.sessions.backend(self.id,&server.name,"connected");
                 self.store.audit.record("tool_call", Some(&server.name), if value.is_error.unwrap_or(false) { "tool_error" } else { "ok" });
                 tracing::info!(tool = name, backend = %server.name, elapsed_ms = start.elapsed().as_millis() as u64,
                     is_error = value.is_error.unwrap_or(false), "tool call completed");
@@ -208,7 +239,7 @@ impl Gateway {
                 let mut saved = self.results.lock().await;
                 while saved.len() >= 8 || saved.iter().map(|(_,_,v)| v.len()).sum::<usize>() + bytes > 8 * 1024 * 1024 { saved.pop_front(); }
                 saved.push_back((id,entry,serialized));
-                Ok(CallToolResult::structured(json!({"result_id":id,"bytes":bytes,"message":"Result retained in this session; call get_tool with result_id and offset to read JSON pages. Do not re-execute."})).into())
+                Ok(CallToolResult::structured(json!({"result_id":id,"bytes":bytes,"upstream_is_error":value.is_error.unwrap_or(false),"message":"Result retained in this session; call get_tool with result_id and offset to read JSON pages. Do not re-execute."})).into())
             }
             Ok(Ok(_)) => Ok(Self::error("Backend requires task or interactive continuation; not supported by this gateway version")),
             Ok(Err(_)) => {
@@ -265,7 +296,7 @@ impl ServerHandler for Gateway {
                 SEARCH => {
                     let query = args.get("query").and_then(Value::as_str).unwrap_or_default();
                     let backend = args.get("server").and_then(Value::as_str);
-                    let limit = args.get("limit").and_then(Value::as_u64).map(|n| n as usize).unwrap_or(self.snapshot.config.search.top_k);
+                    let limit = args.get("limit").and_then(Value::as_u64).map(|n| n as usize).unwrap_or(current.config.search.top_k);
                     let results = catalog::search(&self.effective_catalog(&state), query, backend, limit);
                     Ok(CallToolResult::structured(json!({"tools": results,"gateway_session_id":self.id})).into())
                 }

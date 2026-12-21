@@ -19,13 +19,13 @@ downstream sessions, stdio and authenticated Streamable HTTP upstreams,
 HTTP and stdio downstreams, active and periodic health, tool inventory,
 list_changed, denied tool invocation, JSON Schema validation, Resource/Prompt
 routing, lifecycle generation cancellation, unavailable and recovered servers,
-config compare-and-swap, import, policy and event API. It never makes
+config compare-and-swap, import, live session policy and event API, cached discovery without process startup, and session-local large-result paging. It never makes
 production tool calls. Browser CI exercises the Hisha mockup independently.
 
 ## VS Code / Copilot acceptance (real desktop)
 
 1. Extract the correct verified CI distribution. Copy gateway.example.yaml to
-   gateway.yaml. Set a random MUXIVRA_ADMIN_TOKEN and, if configured, a distinct
+   gateway.yaml. Set a random MUXIVRA_ADMIN_TOKEN and a distinct
    MUXIVRA_DATA_TOKEN. Run the binary with --check and then --config gateway.yaml.
 2. Register approved actual stdio or Streamable HTTP servers. Check each
    through POST /api/v1/servers/{name}/check. Confirm status, observation time,
@@ -39,8 +39,8 @@ production tool calls. Browser CI exercises the Hisha mockup independently.
    Use search_tools, get_tool and call_tool for an approved read-only operation
    that is not directly exposed. Confirm no "too many tools" error and accurate
    output. Test hybrid pinned operations and direct mode overflow.
-5. Apply a restrictive stage policy through PUT /api/v1/policy with the current
-   revision. Reconnect Copilot and verify the new catalog; denied tools must be
+5. Apply a restrictive stage policy through PUT /api/v1/sessions/{id}/policy.
+   Verify the new catalog without reconnecting, and check that another session remains unaffected; denied tools must be
    inaccessible even when the model supplies their exact names manually.
 6. Run approved stateful cases on two independent test sessions, validating
    no unintended browser/session state sharing. Verify cancellation and timeout

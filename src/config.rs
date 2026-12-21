@@ -31,11 +31,12 @@ pub struct GatewayConfig {
     pub catalog_refresh_secs: u64,
     pub data_token_env: Option<String>,
     pub allow_unauthenticated_local: bool,
+    pub default_session_deny: bool,
 }
 impl Default for GatewayConfig {
     fn default() -> Self {
         Self { transport: FrontTransport::Http, listen: "127.0.0.1:8080".parse().expect("constant address"),
-            management_token_env: "MUXIVRA_ADMIN_TOKEN".into(), connect_timeout_secs: 15, call_timeout_secs: 90, health_interval_secs: 60, probe_stdio: false, catalog_refresh_secs: 30, data_token_env: Some("MUXIVRA_DATA_TOKEN".into()), allow_unauthenticated_local: false }
+            management_token_env: "MUXIVRA_ADMIN_TOKEN".into(), connect_timeout_secs: 15, call_timeout_secs: 90, health_interval_secs: 60, probe_stdio: false, catalog_refresh_secs: 30, data_token_env: Some("MUXIVRA_DATA_TOKEN".into()), allow_unauthenticated_local: false, default_session_deny: false }
     }
 }
 #[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]

@@ -100,10 +100,11 @@ def run(binary):
             except OSError: time.sleep(.05)
         with tempfile.TemporaryDirectory() as work:
             path=Path(work)/"gateway.yaml"
+            marker=Path(work)/"starts.txt"
             path.write_text(json.dumps({
                 "gateway":{"listen":f"127.0.0.1:{port}","connect_timeout_secs":10,"health_interval_secs":0,"data_token_env":"MUXIVRA_DATA_TOKEN"},
                 "servers":[
-                    {"name":"fixture","allow_all_tools":True,"allowed_resources":["memory://manual"],"allowed_prompts":["hello"],"connection":{"transport":"stdio","command":fixture[0],"args":fixture[1:]}},
+                    {"name":"fixture","allow_all_tools":True,"allowed_resources":["memory://manual"],"allowed_prompts":["hello"],"connection":{"transport":"stdio","command":fixture[0],"args":fixture[1:]+["--marker",str(marker)]}},
                     {"name":"remote","allowed_tools":["counter"],"connection":{"transport":"http","url":f"http://127.0.0.1:{remote_port}/mcp","bearer_token_env":"FIXTURE_HTTP_TOKEN"}}
                 ]
             }),encoding="utf-8")
@@ -141,6 +142,10 @@ def run(binary):
                     assert imported["servers"][0]["enabled"] is False
                     assert admin("/config/export/vscode")["servers"]["muxivra"]["url"]==base+"/mcp"
                     a=MCP(base+"/mcp"); b=MCP(base+"/mcp")
+                    starts=marker.read_text().count("start")
+                    assert len(a.call("tools/list")["tools"]) == 3
+                    assert a.tool("search_tools",{"query":"fixture__counter"})["structuredContent"]["tools"][0]["name"]=="fixture__counter"
+                    assert marker.read_text().count("start")==starts, "warm catalog launched a stdio process"
                     resources=a.call("resources/list")["resources"]
                     assert len(resources)==1 and resources[0]["uri"].startswith("muxivra://resource/")
                     uri=resources[0]["uri"]
@@ -156,6 +161,16 @@ def run(binary):
                     assert schema["structuredContent"]["inputSchema"]["required"]==["value"]
                     def counter(client,server,value):
                         return client.tool("call_tool",{"name":server+"__counter","arguments":{"value":value}})["structuredContent"]["count"]
+                    retained=a.tool("call_tool",{"name":"fixture__tool_000","arguments":{}})["structuredContent"]
+                    result_id=retained["result_id"]
+                    offset=0
+                    chunks=[]
+                    while offset is not None:
+                        page=a.tool("get_tool",{"result_id":result_id,"offset":offset})["structuredContent"]
+                        chunks.append(page["json_chunk"])
+                        offset=page["next_offset"]
+                    assert json.loads("".join(chunks))["content"][0]["text"]=="日本語"*20000
+                    b.tool("get_tool",{"result_id":result_id},error=True)
                     assert counter(a,"fixture",1)==1
                     assert counter(a,"fixture",2)==3
                     assert counter(b,"fixture",1)==1
@@ -178,6 +193,7 @@ def run(binary):
                     assert sid != bid
                     admin(f"/sessions/{sid}/policy","PUT",{"tools":["fixture__counter"]})
                     a.tool("get_tool",{"name":"remote__counter"},error=True)
+                    a.tool("get_tool",{"result_id":result_id},error=True)
                     assert counter(a,"fixture",1)==4
                     assert counter(b,"remote",1)==2
                     # Global policy update retains the allowed stateful connection.
@@ -221,6 +237,12 @@ def run(binary):
                     fixed={"name":"broken","enabled":True,"allowed_tools":["counter"],"connection":{"transport":"stdio","command":fixture[0],"args":fixture[1:]}}
                     admin("/servers/broken","PUT",fixed,failed["revision"])
                     assert admin("/servers/broken/check","POST")["server"]["status"]=="available"
+                    empty_marker=Path(work)/"empty-starts.txt"
+                    empty=admin("/servers/empty","PUT",{"name":"empty","connection":{"transport":"stdio","command":fixture[0],"args":fixture[1:]+["--marker",str(empty_marker)]}},admin("/config")["revision"])
+                    fresh=MCP(base+"/mcp")
+                    fresh.call("tools/list")
+                    fresh.tool("search_tools",{"query":"counter"})
+                    assert not empty_marker.exists(), "denied backend was launched"
                     print("PASS: management auth/config, data auth, health, tool inventory, migration, lifecycle, resources/prompts, 501 tools, stdio/HTTP, independent sessions, schema/policy, hybrid and revocation")
                 finally:
                     proc.terminate()

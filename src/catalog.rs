@@ -9,15 +9,23 @@ pub const SEARCH: &str = "search_tools";
 pub const GET: &str = "get_tool";
 pub const CALL: &str = "call_tool";
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Entry {
     pub backend: String,
     pub original: String,
     pub tool: Tool,
     frequencies: Arc<HashMap<String,usize>>,
     length: usize,
+    validator: Option<Arc<jsonschema::Validator>>,
 }
 
+impl Entry {
+    pub fn validate(&self, args: &JsonObject) -> Result<()> {
+        let validator = self.validator.as_ref().ok_or_else(|| anyhow::anyhow!("unsupported or invalid input schema"))?;
+        if !validator.is_valid(&Value::Object(args.clone())) { bail!("arguments do not satisfy the tool input schema"); }
+        Ok(())
+    }
+}
 pub type Catalog = BTreeMap<String, Entry>;
 
 pub fn public_alias(server: &str, original: &str) -> String {
@@ -54,7 +62,9 @@ pub fn add_tools(catalog: &mut Catalog, server: &ServerConfig, tools: Vec<Tool>)
         let length = terms.len();
         let mut frequencies = HashMap::new();
         for term in terms { *frequencies.entry(term).or_default() += 1; }
-        local.insert(alias, Entry { backend: server.name.clone(), original, tool, frequencies: Arc::new(frequencies), length });
+        let schema = Value::Object((*tool.input_schema).clone());
+        let validator = if contains_external_reference(&schema) { None } else { jsonschema::validator_for(&schema).ok().map(Arc::new) };
+        local.insert(alias, Entry { backend: server.name.clone(), original, tool, frequencies: Arc::new(frequencies), length, validator });
     }
     catalog.extend(local);
     Ok(())
