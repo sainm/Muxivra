@@ -1,0 +1,37 @@
+# Copy to gateway.yaml. Replace placeholders before enabling backends.
+gateway:
+  transport: http
+  listen: "127.0.0.1:8080"
+  management_token_env: MUXIVRA_ADMIN_TOKEN
+  connect_timeout_secs: 15
+  call_timeout_secs: 90
+exposure:
+  mode: search
+  max_visible_tools: 32
+  pinned_tools: []
+search:
+  top_k: 5
+servers:
+  - name: local
+    enabled: false
+    allowed_tools: [search_documents]
+    connection:
+      transport: stdio
+      command: ./local-mcp.exe
+      args: []
+      inherit_env: []
+  - name: knowledge
+    enabled: false
+    allowed_tools: [search_documents]
+    connection:
+      transport: http
+      url: http://127.0.0.1:8001/mcp
+  - name: playwright
+    enabled: false
+    allowed_tools: [browser_navigate, browser_snapshot, browser_click]
+    connection:
+      transport: stdio
+      # On Windows use the absolute path to cmd.exe and args ["/c", "npx", ...]
+      # or invoke an installed Playwright MCP executable via node.
+      command: npx
+      args: ["@playwright/mcp"]

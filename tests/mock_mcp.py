@@ -1,0 +1,96 @@
+"""Deterministic, local-only MCP fixture; no external packages or network services."""
+import argparse
+import json
+import sys
+import threading
+import uuid
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+def tools():
+    schema = {"type": "object", "properties": {"value": {"type": "integer"}}, "required": ["value"], "additionalProperties": False}
+    return [{"name": "counter", "description": "Increment independent test counter", "inputSchema": schema}] + [
+        {"name": f"tool_{i:03d}", "description": f"Fixture operation {i:03d}", "inputSchema": {"type":"object"}}
+        for i in range(500)
+    ]
+
+def handle(req, state):
+    if "id" not in req:
+        return None
+    method = req["method"]
+    params = req.get("params", {})
+    if method == "initialize":
+        result = {"protocolVersion": "2025-11-25", "capabilities": {"tools": {}},
+                  "serverInfo": {"name": "muxivra-fixture", "version": "0.1.0"}}
+    elif method == "tools/list":
+        start = int(params.get("cursor", "0"))
+        all_tools = tools()
+        result = {"tools": all_tools[start:start+100]}
+        if start + 100 < len(all_tools):
+            result["nextCursor"] = str(start + 100)
+    elif method == "tools/call":
+        name = params["name"]
+        if name == "counter":
+            state["count"] += params.get("arguments", {})["value"]
+            result = {"content": [{"type":"text","text":str(state["count"])}], "structuredContent":{"count":state["count"]},"isError":False}
+        else:
+            result = {"content": [{"type":"text","text":name}], "isError":False}
+    elif method == "ping":
+        result = {}
+    else:
+        return {"jsonrpc":"2.0","id":req["id"],"error":{"code":-32601,"message":"not implemented"}}
+    return {"jsonrpc":"2.0","id":req["id"],"result":result}
+
+def stdio():
+    state = {"count":0}
+    for line in sys.stdin:
+        req = json.loads(line)
+        response = handle(req, state)
+        if response is not None:
+            print(json.dumps(response),flush=True)
+
+class Handler(BaseHTTPRequestHandler):
+    states = {}
+    lock = threading.Lock()
+    def log_message(self, *_):
+        pass
+    def reply(self, code, response=None, session=None):
+        self.send_response(code)
+        if session:
+            self.send_header("Mcp-Session-Id", session)
+        if response is not None:
+            data = json.dumps(response).encode()
+            self.send_header("Content-Type","application/json")
+            self.send_header("Content-Length",str(len(data)))
+        else:
+            data = b""
+            self.send_header("Content-Length","0")
+        self.end_headers()
+        if data: self.wfile.write(data)
+    def do_POST(self):
+        if self.path != "/mcp":
+            return self.reply(404)
+        req = json.loads(self.rfile.read(int(self.headers.get("Content-Length","0"))))
+        session = self.headers.get("Mcp-Session-Id")
+        with self.lock:
+            if req["method"] == "initialize":
+                session = str(uuid.uuid4())
+                self.states[session] = {"count":0}
+            if session not in self.states:
+                return self.reply(404)
+            result = handle(req,self.states[session])
+        self.reply(200 if result is not None else 202,result,session)
+    def do_DELETE(self):
+        with self.lock:
+            self.states.pop(self.headers.get("Mcp-Session-Id"),None)
+        self.reply(200)
+    def do_GET(self):
+        self.reply(405)
+
+if __name__ == "__main__":
+    p = argparse.ArgumentParser()
+    p.add_argument("--http",type=int)
+    args=p.parse_args()
+    if args.http:
+        ThreadingHTTPServer(("127.0.0.1",args.http),Handler).serve_forever()
+    else:
+        stdio()
