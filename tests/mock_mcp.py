@@ -4,6 +4,7 @@ import os
 import json
 import sys
 import threading
+import time
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -35,6 +36,11 @@ def handle(req, state):
             state["count"] += params.get("arguments", {})["value"]
             if params.get("arguments", {})["value"] == 9: state["dynamic"] = True; state["notify"] = True
             result = {"content": [{"type":"text","text":str(state["count"])}], "structuredContent":{"count":state["count"]},"isError":False}
+        elif name == "tool_001":
+            time.sleep(3)
+            result = {"content":[{"type":"text","text":"slow"}],"isError":False}
+        elif name == "tool_002":
+            os._exit(17)
         elif name == "tool_000":
             result = {"content":[{"type":"text","text":"日本語" * 20000}],"isError":False}
         else:

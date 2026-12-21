@@ -96,11 +96,11 @@ async fn config(State(state): State<Management>) -> Json<Value> {
 }
 async fn servers(State(state): State<Management>) -> Json<Value> {
     let snapshot = state.store.snapshot();
-    Json(json!({"revision":snapshot.revision,"servers":snapshot.health.all()}))
+    Json(json!({"revision":snapshot.revision,"servers":snapshot.health.all_for(&snapshot.config)}))
 }
 async fn server(State(state): State<Management>, Path(name): Path<String>) -> Response {
     let snapshot = state.store.snapshot();
-    match snapshot.health.get(&name) {
+    match snapshot.config.servers.iter().find(|s| s.name == name).and_then(|s| snapshot.health.get_for(s)) {
         Some(status) => Json(json!({"revision":snapshot.revision,"server":status})).into_response(),
         None => error(StatusCode::NOT_FOUND,"SERVER_NOT_FOUND","Unknown MCP server"),
     }
@@ -158,7 +158,7 @@ async fn tools(State(state): State<Management>, Path(name): Path<String>, Query(
 async fn check_all(State(state): State<Management>) -> Json<Value> {
     let snapshot = state.store.snapshot();
     health::check_all(state.store, snapshot.clone(), false).await;
-    Json(json!({"revision":snapshot.revision,"servers":snapshot.health.all()}))
+    Json(json!({"revision":snapshot.revision,"servers":snapshot.health.all_for(&snapshot.config)}))
 }
 async fn events(State(state): State<Management>, Query(page): Query<Page>) -> Json<Value> {
     Json(json!({"events":state.store.audit.recent(page.after.unwrap_or(0), page.limit.unwrap_or(100)),
@@ -277,6 +277,7 @@ async fn session_policy(State(state): State<Management>, Path(id): Path<u64>, Js
         return error(StatusCode::BAD_REQUEST,"POLICY_TOO_LARGE","Limit session policy to 5000 entries");
     }
     if state.store.sessions.set(id, policy) {
+        state.store.sessions.notify(Some(id));
         Json(json!({"session_id":id,"applies_to":"next_request","reconnect_required":false})).into_response()
     } else { error(StatusCode::NOT_FOUND,"SESSION_NOT_FOUND","Unknown or closed gateway session") }
 }

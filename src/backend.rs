@@ -46,7 +46,7 @@ fn client_info() -> ClientConfig {
 }
 
 /// One upstream connection per downstream session. No automatic application-level retry.
-async fn connect(server: &ServerConfig, ct: CancellationToken, downstream: Option<Peer<RoleServer>>) -> Result<BackendClient> {
+async fn connect(server: &ServerConfig, ct: CancellationToken, downstream: Option<Peer<RoleServer>>) -> Result<(BackendClient, Option<Instant>)> {
     let handler = Upstream { dirty: Arc::new(AtomicBool::new(false)), downstream };
     match &server.transport {
         BackendTransport::Stdio { command, args, cwd, env, inherit_env } => {
@@ -64,10 +64,11 @@ async fn connect(server: &ServerConfig, ct: CancellationToken, downstream: Optio
             }
             cmd.envs(env);
             let transport = TokioChildProcess::new(cmd).context(Diagnostic("STDIO_SPAWN_FAILED"))?;
-            Ok(handler.serve_with_ct(transport, ct).await.context(Diagnostic("MCP_INITIALIZE_FAILED"))?)
+            Ok((handler.serve_with_ct(transport, ct).await.context(Diagnostic("MCP_INITIALIZE_FAILED"))?, None))
         }
         BackendTransport::Http { url, bearer_token_env, oauth } => {
             let http = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build()?;
+            let mut expires_at = None;
             let token = if let Some(token_env) = bearer_token_env {
                 Some(std::env::var(token_env).context(Diagnostic("TOKEN_ENV_MISSING"))?)
             } else if let Some(oauth) = oauth {
@@ -81,6 +82,11 @@ async fn connect(server: &ServerConfig, ct: CancellationToken, downstream: Optio
                     .header("content-type", "application/x-www-form-urlencoded").body(body).send().await.context(Diagnostic("OAUTH_TOKEN_REQUEST_FAILED"))?.error_for_status().context(Diagnostic("OAUTH_TOKEN_REJECTED"))?;
                 let data: serde_json::Value = serde_json::from_slice(&response.bytes().await?)?;
                 anyhow::ensure!(data.get("token_type").and_then(|v| v.as_str()).is_some_and(|v| v.eq_ignore_ascii_case("bearer")), "OAuth endpoint did not return a bearer token");
+                if let Some(seconds) = data.get("expires_in").and_then(|v| v.as_u64()) {
+                    // Refresh by establishing a new stateless session before known expiry.
+                    let margin = (seconds / 10).min(30);
+                    expires_at = Instant::now().checked_add(Duration::from_secs(seconds.saturating_sub(margin)));
+                }
                 Some(data.get("access_token").and_then(|v| v.as_str()).context("OAuth response missing access_token")?.to_owned())
             } else { None };
             let mut config = StreamableHttpClientTransportConfig::with_uri(url.clone());
@@ -89,7 +95,7 @@ async fn connect(server: &ServerConfig, ct: CancellationToken, downstream: Optio
                 config = config.auth_header(token);
             }
             let transport = StreamableHttpClientTransport::with_client(http, config);
-            Ok(handler.serve_with_ct(transport, ct).await.context(Diagnostic("MCP_INITIALIZE_FAILED"))?)
+            Ok((handler.serve_with_ct(transport, ct).await.context(Diagnostic("MCP_INITIALIZE_FAILED"))?, expires_at))
         }
     }
 }
@@ -98,6 +104,8 @@ pub struct Discovered {
     pub client: BackendClient,
     pub tools: Vec<Tool>,
     pub elapsed_ms: u64,
+    pub cancellation: CancellationToken,
+    pub expires_at: Option<Instant>,
 }
 
 pub async fn discover(server: &ServerConfig, limit: Duration, generation: &CancellationToken, downstream: Option<Peer<RoleServer>>) -> Result<Discovered> {
@@ -107,9 +115,9 @@ pub async fn discover(server: &ServerConfig, limit: Duration, generation: &Cance
     let result = tokio::select! {
         _ = ct.cancelled() => Err(anyhow!(Diagnostic("MCP_STOPPED"))),
         result = timeout(limit, async {
-        let client = connect(server, ct.clone(), downstream).await?;
+        let (client,expires_at) = connect(server, ct.clone(), downstream).await?;
         let tools = list_tools(&client).await?;
-        Ok(Discovered { client, tools, elapsed_ms: start.elapsed().as_millis() as u64 })
+        Ok(Discovered { client, tools, elapsed_ms: start.elapsed().as_millis() as u64, cancellation: ct.clone(), expires_at })
         }) => result.map_err(|_| anyhow!(Diagnostic("MCP_DISCOVERY_TIMEOUT")))?,
     };
     if result.is_ok() { guard.disarm(); }

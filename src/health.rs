@@ -61,6 +61,15 @@ impl Health {
     }
     pub fn all(&self) -> Vec<ServerStatus> { self.records.keys().filter_map(|name| self.get(name)).collect() }
     pub fn get(&self, name: &str) -> Option<ServerStatus> { self.lock(name).map(|r| r.status.clone()) }
+    pub fn get_for(&self, server: &ServerConfig) -> Option<ServerStatus> {
+        let r = self.lock(&server.name)?;
+        let mut status = r.status.clone();
+        if status.total_tools.is_some() { status.permitted_tools = Some(r.tools.iter().filter(|t| server.permits(&t.name)).count()); }
+        Some(status)
+    }
+    pub fn all_for(&self, config: &Config) -> Vec<ServerStatus> {
+        config.servers.iter().filter_map(|s| self.get_for(s)).collect()
+    }
     pub fn cached_tools(&self, name: &str) -> Option<Vec<Tool>> {
         let r = self.lock(name)?;
         if r.status.total_tools.is_some() { Some(r.tools.clone()) } else { None }
@@ -73,7 +82,9 @@ impl Health {
             "name":t.name,"alias":catalog::public_alias(&server.name,&t.name),"description":t.description,
             "inputSchema":&*t.input_schema,"outputSchema":t.output_schema.as_deref(),"permitted":server.permits(&t.name),
         })).collect();
-        Some(json!({"server":server.name,"status":r.status,"total":total,"offset":offset,
+        let mut status = r.status.clone();
+        if status.total_tools.is_some() { status.permitted_tools = Some(r.tools.iter().filter(|t| server.permits(&t.name)).count()); }
+        Some(json!({"server":server.name,"status":status,"total":total,"offset":offset,
             "next_offset": if offset.saturating_add(items.len()) < total {Some(offset+items.len())} else {None},
             "tools":items}))
     }

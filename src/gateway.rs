@@ -22,10 +22,13 @@ struct Session {
     clients: BTreeMap<String, Arc<BackendClient>>,
     gates: BTreeMap<String, Arc<Mutex<()>>>,
     failures: BTreeMap<String, (Instant, u32)>,
+    connection_tokens: BTreeMap<String, tokio_util::sync::CancellationToken>,
+    credential_expiry: BTreeMap<String, Instant>,
     catalog: Catalog,
     last_discovery: Option<Instant>,
     last_revision: String,
     last_policy: Option<crate::runtime::SessionPolicy>,
+    search_index: Option<(String, Option<crate::runtime::SessionPolicy>, catalog::SearchIndex)>,
 }
 
 /// The HTTP server creates a distinct handler per MCP session. This mutex intentionally
@@ -55,7 +58,14 @@ impl Gateway {
             && self.store.snapshot().config.servers.iter().any(|b| b.name == entry.backend && b.permits(&entry.original))
     }
     fn effective_catalog(&self, session: &Session) -> Catalog {
-        session.catalog.iter().filter(|(_,e)| self.permitted_now(e)).map(|(n,e)| (n.clone(),e.clone())).collect()
+        let cfg = self.store.snapshot();
+        let policy = self.store.sessions.get(self.id).and_then(|s| s.policy);
+        let allowed: Option<std::collections::BTreeSet<&str>> = policy.as_ref().map(|p| p.tools.iter().map(String::as_str).collect());
+        let servers: BTreeMap<_,_> = cfg.config.servers.iter().map(|s|(s.name.as_str(),s)).collect();
+        session.catalog.iter().filter(|(_,e)| self.active(&e.backend)
+            && allowed.as_ref().is_none_or(|a| a.contains::<str>(e.tool.name.as_ref()))
+            && servers.get(e.backend.as_str()).is_some_and(|s| s.permits(&e.original)))
+            .map(|(n,e)| (n.clone(),e.clone())).collect()
     }
     fn backend_allowed(&self, server: &ServerConfig) -> bool {
         if !self.active(&server.name) || !server.has_permissions() { return false; }
@@ -68,19 +78,37 @@ impl Gateway {
     }
     fn prune_revoked(&self, session: &mut Session) {
         let failures = &mut session.failures;
+        let tokens = &session.connection_tokens;
+        let expiry = &session.credential_expiry;
+        let current = self.store.snapshot();
+        let gates = &session.gates;
         session.clients.retain(|name, client| {
             if !self.active(name) {
                 self.store.sessions.backend(self.id,name,"revoked");
                 return false;
             }
-            if client.is_closed() {
+            let expired = expiry.get(name).is_some_and(|t| Instant::now() >= *t);
+            let busy = gates.get(name).is_some_and(|g| g.try_lock().is_err());
+            if expired && !busy && !client.is_closed() {
+                if let Some(token) = tokens.get(name) { token.cancel(); }
+                self.store.sessions.backend(self.id,name,"credential_expired");
+                if !current.config.servers.iter().any(|s| &s.name == name && s.reconnect_stateless) {
+                    failures.entry(name.clone()).or_insert((Instant::now(),1));
+                }
+                return false;
+            }
+            if client.is_closed() || tokens.get(name).is_some_and(|t| t.is_cancelled()) {
                 self.store.sessions.backend(self.id,name,"closed");
                 failures.entry(name.clone()).or_insert((Instant::now(),1));
                 return false;
             }
             true
         });
+        session.connection_tokens.retain(|n,_| session.clients.contains_key(n));
+        session.credential_expiry.retain(|n,_| session.clients.contains_key(n));
+        let num = session.catalog.len();
         session.catalog.retain(|_, e| self.active(&e.backend));
+        if num != session.catalog.len() { session.search_index = None; }
     }
     fn add_inventory(session: &mut Session, server: &ServerConfig, tools: Vec<rmcp::model::Tool>) -> anyhow::Result<()> {
         let mut raw = server.clone();
@@ -90,6 +118,7 @@ impl Gateway {
         catalog::add_tools(&mut local, &raw, tools)?;
         session.catalog.retain(|_, e| e.backend != server.name);
         session.catalog.extend(local);
+        session.search_index = None;
         Ok(())
     }
     async fn connect_backend(&self, session: &mut Session, server: &ServerConfig, peer: Peer<RoleServer>) -> Option<Arc<BackendClient>> {
@@ -112,6 +141,8 @@ impl Gateway {
                     return None;
                 }
                 current.health.observed(server,Some((value.elapsed_ms,value.tools)),"","session");
+                session.connection_tokens.insert(server.name.clone(),value.cancellation);
+                if let Some(expiry) = value.expires_at { session.credential_expiry.insert(server.name.clone(),expiry); }
                 let client = Arc::new(value.client);
                 session.clients.insert(server.name.clone(),client.clone());
                 session.failures.remove(&server.name);
@@ -207,16 +238,22 @@ impl Gateway {
         if client.is_closed() { return Ok(Self::error("Backend session closed; open a new MCP session")); }
         let entry = entry.clone();
         let gate = session.gates.entry(server.name.clone()).or_default().clone();
+        let connection_token = session.connection_tokens[&server.name].clone();
+        let expiry = session.credential_expiry.get(&server.name).copied();
         drop(session);
         let _guard = tokio::select! {
             _ = context.ct.cancelled() => return Ok(Self::error("Cancelled before dispatch")),
             guard = gate.lock() => guard,
         };
         if !self.permitted_now(&entry) { return Err(Self::invalid("Tool permission revoked")); }
+        if connection_token.is_cancelled() || expiry.is_some_and(|t| Instant::now() >= t) {
+            return Ok(Self::error("Upstream connection or credential expired before dispatch; no operation was sent"));
+        }
         let request = CallToolRequestParams::new(entry.original.clone()).with_arguments(args);
         let start = Instant::now();
         let generation = &self.snapshot.generations[&server.name].0;
         let result = tokio::select! {
+            _ = connection_token.cancelled() => return Ok(Self::error("Backend connection closed; execution outcome may be unknown.")),
             _ = generation.cancelled() => return Ok(Self::error("Backend stopped or restarted; open a new session. Execution outcome may be unknown.")),
             _ = context.ct.cancelled() => return Ok(Self::error("Cancelled; the backend may already have executed the operation. Do not automatically retry.")),
             result = timeout(current.config.call_timeout(), client.call_tool_once(request)) => result,
@@ -243,6 +280,7 @@ impl Gateway {
             }
             Ok(Ok(_)) => Ok(Self::error("Backend requires task or interactive continuation; not supported by this gateway version")),
             Ok(Err(_)) => {
+                if server.reconnect_stateless { connection_token.cancel(); }
                 if client.is_closed() {
                     self.store.sessions.backend(self.id,&server.name,"closed");
                 }
@@ -251,6 +289,7 @@ impl Gateway {
                 Ok(Self::error("Backend call failed. Execution outcome may be unknown; verify before retrying."))
             }
             Err(_) => {
+                if server.reconnect_stateless { connection_token.cancel(); }
                 self.store.sessions.backend(self.id,&server.name,"call_timeout");
                 self.store.audit.record("tool_call", Some(&server.name), "timeout");
                 tracing::warn!(tool = name, backend = %server.name, "tool call timed out");
@@ -269,6 +308,7 @@ impl ServerHandler for Gateway {
         Cow::Owned(vec![ProtocolVersion::V_2025_03_26, ProtocolVersion::V_2025_06_18, ProtocolVersion::V_2025_11_25])
     }
     async fn list_tools(&self, _request: Option<PaginatedRequestParams>, context: RequestContext<RoleServer>) -> Result<ListToolsResult, McpError> {
+        self.store.sessions.attach(self.id,context.peer.clone());
         let mut state = self.session.lock().await;
         let current = self.store.snapshot();
         if current.config.exposure.mode != ExposureMode::Search { self.refresh_if_stale(&mut state, context.peer.clone()).await; }
@@ -278,6 +318,7 @@ impl ServerHandler for Gateway {
     async fn call_tool(&self, request: CallToolRequestParams, context: RequestContext<RoleServer>) -> Result<CallToolResponse, McpError> {
         let current = self.store.snapshot();
         let mode = current.config.exposure.mode;
+        self.store.sessions.attach(self.id,context.peer.clone());
         let mut state = self.session.lock().await;
         self.prune_revoked(&mut state);
         let args = request.arguments.unwrap_or_default();
@@ -297,7 +338,15 @@ impl ServerHandler for Gateway {
                     let query = args.get("query").and_then(Value::as_str).unwrap_or_default();
                     let backend = args.get("server").and_then(Value::as_str);
                     let limit = args.get("limit").and_then(Value::as_u64).map(|n| n as usize).unwrap_or(current.config.search.top_k);
-                    let results = catalog::search(&self.effective_catalog(&state), query, backend, limit);
+                    let revision = self.store.snapshot().revision;
+                    let policy = self.store.sessions.get(self.id).and_then(|s| s.policy);
+                    if state.search_index.as_ref().is_none_or(|(r,p,_)| *r != revision || *p != policy) {
+                        let index = catalog::SearchIndex::new(self.effective_catalog(&state));
+                        state.search_index = Some((revision,policy,index));
+                    }
+                    let (_,_,index) = state.search_index.as_ref().expect("index initialized");
+                    let mut results = index.search(query, backend, limit);
+                    results.retain(|r| r["name"].as_str().and_then(|n| state.catalog.get(n)).is_some_and(|e| self.permitted_now(e)));
                     Ok(CallToolResult::structured(json!({"tools": results,"gateway_session_id":self.id})).into())
                 }
                 GET => {
@@ -332,12 +381,13 @@ impl ServerHandler for Gateway {
         }
     }
     async fn list_resources(&self, _request: Option<PaginatedRequestParams>, context: RequestContext<RoleServer>) -> Result<ListResourcesResult, McpError> {
+        self.store.sessions.attach(self.id,context.peer.clone());
         let mut state = self.session.lock().await;
         self.prune_revoked(&mut state);
         let current = self.store.snapshot();
         let mut items = vec![];
         for server in &current.config.servers {
-            if server.allowed_resources.is_empty() || !self.active(&server.name) { continue; }
+            if !self.active(&server.name) || !server.allowed_resources.iter().any(|r| self.policy_allows("resource",&resource_alias(&server.name,r))) { continue; }
             let Some(client) = self.connect_backend(&mut state,server,context.peer.clone()).await else { continue };
             if let Ok(Ok(resources)) = timeout(self.snapshot.config.connect_timeout(), client.list_all_resources()).await {
                 for mut r in resources {
@@ -352,17 +402,22 @@ impl ServerHandler for Gateway {
     }
     async fn read_resource(&self, mut request: ReadResourceRequestParams, context: RequestContext<RoleServer>) -> Result<ReadResourceResponse, McpError> {
         if request.request_state.is_some() || request.input_responses.is_some() { return Err(Self::invalid("Interactive continuations not supported")); }
+        self.store.sessions.attach(self.id,context.peer.clone());
         let mut state = self.session.lock().await;
         self.prune_revoked(&mut state);
         let current = self.store.snapshot();
         for server in &current.config.servers {
             if !self.active(&server.name) { continue; }
             let Some(uri) = server.allowed_resources.iter().find(|u| resource_alias(&server.name, u) == request.uri) else { continue };
-            let client = self.connect_backend(&mut state,server,context.peer.clone()).await.ok_or_else(|| Self::invalid("Backend unavailable; reconnect"))?;
             let alias = request.uri.clone();
+            if !self.policy_allows("resource",&alias) { return Err(Self::invalid("Unknown or unauthorized resource")); }
+            let client = self.connect_backend(&mut state,server,context.peer.clone()).await.ok_or_else(|| Self::invalid("Backend unavailable; reconnect"))?;
+            let gate = state.gates.entry(server.name.clone()).or_default().clone();
+            drop(state);
+            let _guard = tokio::select! { _ = context.ct.cancelled() => return Err(Self::invalid("Cancelled")), guard = gate.lock() => guard };
             if !self.active(&server.name) || !self.policy_allows("resource",&alias) || !self.store.snapshot().config.servers.iter().any(|s| s.name == server.name && s.allowed_resources.contains(uri)) { return Err(Self::invalid("Unknown or unauthorized resource")); }
             request.uri = uri.clone();
-            let result = timeout(self.snapshot.config.call_timeout(), client.read_resource(request)).await
+            let result = timeout(current.config.call_timeout(), client.read_resource(request)).await
                 .map_err(|_| McpError::internal_error("Resource read timed out", None))?
                 .map_err(|_| McpError::internal_error("Resource read failed", None))?;
             // Upstream resource contents carry their own URIs; rewrite only the requested resource.
@@ -371,18 +426,20 @@ impl ServerHandler for Gateway {
                 contents.retain(|item| item.get("uri").and_then(Value::as_str) == Some(uri.as_str()));
                 for item in contents { item["uri"] = json!(&alias); }
             }
+            if serde_json::to_vec(&value).map_or(true, |v| v.len() > 256 * 1024) { return Err(McpError::internal_error("Resource result exceeds 256 KiB; request a smaller upstream resource",None)); }
             self.store.audit.record("resource_read", Some(&server.name), "ok");
             return serde_json::from_value::<ReadResourceResult>(value).map(Into::into).map_err(|_| McpError::internal_error("Resource encoding failed", None));
         }
         Err(Self::invalid("Unknown or unauthorized resource"))
     }
     async fn list_prompts(&self, _request: Option<PaginatedRequestParams>, context: RequestContext<RoleServer>) -> Result<ListPromptsResult, McpError> {
+        self.store.sessions.attach(self.id,context.peer.clone());
         let mut state = self.session.lock().await;
         self.prune_revoked(&mut state);
         let current = self.store.snapshot();
         let mut items = vec![];
         for server in &current.config.servers {
-            if server.allowed_prompts.is_empty() || !self.active(&server.name) { continue; }
+            if !self.active(&server.name) || !server.allowed_prompts.iter().any(|p| self.policy_allows("prompt",&catalog::public_alias(&server.name,p))) { continue; }
             let Some(client) = self.connect_backend(&mut state,server,context.peer.clone()).await else { continue };
             if let Ok(Ok(prompts)) = timeout(self.snapshot.config.connect_timeout(), client.list_all_prompts()).await {
                 for mut p in prompts {
@@ -397,18 +454,24 @@ impl ServerHandler for Gateway {
     }
     async fn get_prompt(&self, mut request: GetPromptRequestParams, context: RequestContext<RoleServer>) -> Result<GetPromptResponse, McpError> {
         if request.request_state.is_some() || request.input_responses.is_some() { return Err(Self::invalid("Interactive continuations not supported")); }
+        self.store.sessions.attach(self.id,context.peer.clone());
         let mut state = self.session.lock().await;
         self.prune_revoked(&mut state);
         let current = self.store.snapshot();
         for server in &current.config.servers {
             if !self.active(&server.name) { continue; }
             let Some(name) = server.allowed_prompts.iter().find(|n| catalog::public_alias(&server.name, n) == request.name) else { continue };
+            if !self.policy_allows("prompt",&request.name) { return Err(Self::invalid("Unknown or unauthorized prompt")); }
             let client = self.connect_backend(&mut state,server,context.peer.clone()).await.ok_or_else(|| Self::invalid("Backend unavailable; reconnect"))?;
+            let gate = state.gates.entry(server.name.clone()).or_default().clone();
+            drop(state);
+            let _guard = tokio::select! { _ = context.ct.cancelled() => return Err(Self::invalid("Cancelled")), guard = gate.lock() => guard };
             if !self.active(&server.name) || !self.policy_allows("prompt",&request.name) || !self.store.snapshot().config.servers.iter().any(|s| s.name == server.name && s.allowed_prompts.contains(name)) { return Err(Self::invalid("Unknown or unauthorized prompt")); }
             request.name = name.clone();
-            let result = timeout(self.snapshot.config.call_timeout(), client.get_prompt(request)).await
+            let result = timeout(current.config.call_timeout(), client.get_prompt(request)).await
                 .map_err(|_| McpError::internal_error("Prompt retrieval timed out", None))?
                 .map_err(|_| McpError::internal_error("Prompt retrieval failed", None))?;
+            if serde_json::to_vec(&result).map_or(true, |v| v.len() > 256 * 1024) { return Err(McpError::internal_error("Prompt result exceeds 256 KiB",None)); }
             self.store.audit.record("prompt_get", Some(&server.name), "ok");
             return Ok(result.into());
         }

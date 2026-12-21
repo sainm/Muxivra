@@ -56,6 +56,7 @@ impl ConfigStore {
         self.audit.record("config_changed", None, "ok");
         let health = Arc::new(state.health.reconfigured(&state.config,&config,None));
         *state = Snapshot { generations, health, config: Arc::new(config), revision: revision(&bytes) };
+        self.sessions.notify(None);
         Ok(state.clone())
     }
     pub fn set_enabled(&self, revision: &str, name: &str, enabled: bool) -> Result<Snapshot, StoreError> {
@@ -75,6 +76,7 @@ impl ConfigStore {
         if let Some(old) = state.generations.insert(name.into(), Generation::default()) { old.0.cancel(); self.sessions.revoke_backend(name); }
         state.health = Arc::new(state.health.reconfigured(&state.config,&state.config,Some(name)));
         self.audit.record("restart", Some(name), "ok");
+        self.sessions.notify(None);
         Ok(state.clone())
     }
     pub fn stop_all(&self) {

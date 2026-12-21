@@ -77,7 +77,28 @@ pub struct SessionStatus {
     pub backends: std::collections::BTreeMap<String, &'static str>,
 }
 #[derive(Default)]
-pub struct Sessions(Mutex<(u64, std::collections::BTreeMap<u64, SessionStatus>)>);
+pub struct Sessions(
+    Mutex<(u64, std::collections::BTreeMap<u64, SessionStatus>)>,
+    Mutex<std::collections::BTreeMap<u64, rmcp::service::Peer<rmcp::RoleServer>>>,
+);
+impl Sessions {
+    pub fn attach(&self, id: u64, peer: rmcp::service::Peer<rmcp::RoleServer>) {
+        self.1.lock().unwrap_or_else(|e| e.into_inner()).insert(id,peer);
+    }
+    pub fn notify(&self, id: Option<u64>) {
+        let peers: Vec<_> = self.1.lock().unwrap_or_else(|e| e.into_inner()).iter()
+            .filter(|(n,_)| id.is_none_or(|id| **n == id)).map(|(_,p)| p.clone()).collect();
+        // Store mutations are also callable in synchronous unit tests.
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            runtime.spawn(async move {
+                use futures::{stream, StreamExt};
+                stream::iter(peers).for_each_concurrent(8,|p| async move {
+                    let _ = tokio::time::timeout(std::time::Duration::from_secs(2),p.notify_tool_list_changed()).await;
+                }).await;
+            });
+        }
+    }
+}
 impl Sessions {
     pub fn register(&self) -> u64 {
         let mut s = self.0.lock().unwrap_or_else(|e| e.into_inner());
@@ -86,7 +107,7 @@ impl Sessions {
         s.1.insert(id, SessionStatus { id, policy: None, backends: Default::default() });
         id
     }
-    pub fn remove(&self, id: u64) { self.0.lock().unwrap_or_else(|e| e.into_inner()).1.remove(&id); }
+    pub fn remove(&self, id: u64) { self.0.lock().unwrap_or_else(|e| e.into_inner()).1.remove(&id); self.1.lock().unwrap_or_else(|e| e.into_inner()).remove(&id); }
     pub fn get(&self, id: u64) -> Option<SessionStatus> { self.0.lock().unwrap_or_else(|e| e.into_inner()).1.get(&id).cloned() }
     pub fn all(&self) -> Vec<SessionStatus> { self.0.lock().unwrap_or_else(|e| e.into_inner()).1.values().cloned().collect() }
     pub fn set(&self, id: u64, policy: SessionPolicy) -> bool {

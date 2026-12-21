@@ -213,3 +213,11 @@ are limited to 64 KiB; direct/hybrid visible definitions have a 256 KiB total bu
 Set MUXIVRA_AUDIT_PATH to enable optional sanitized JSONL events, rotating at 1 MiB with one previous file. The API recent-event ring is still runtime-only; inspect the files for prior runs. Persistence is best effort, not a durable compliance audit.
 
 For strict phase isolation at initialization set gateway.default_session_deny: true. New sessions then start with an empty restriction; an administrator grants a phase by the session ID in initialize instructions before any operation is dispatched.
+
+For client-credentials backends, when the provider returns numeric
+`expires_in`, the gateway tracks a conservative expiry time. A stateless
+connection can be re-established with freshly acquired credentials before a
+subsequent operation; a stateful connection requires an explicit new session
+rather than losing upstream state silently. External bearer tokens are read
+when connecting. A transport failure or timeout can invalidate an opted-in
+stateless connection, but the failed request is never replayed.

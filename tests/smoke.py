@@ -10,6 +10,7 @@ import time
 import urllib.error
 import urllib.request
 import secrets
+import concurrent.futures
 
 BASE_DIR=Path(__file__).resolve().parent
 TOKEN=secrets.token_hex(32)
@@ -176,6 +177,13 @@ def run(binary):
                     assert counter(b,"fixture",1)==1
                     assert counter(a,"remote",4)==4
                     assert counter(b,"remote",1)==1
+                    # Slow fixture must not hold the entire downstream session lock.
+                    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+                        slow=pool.submit(a.tool,"call_tool",{"name":"fixture__tool_001","arguments":{}})
+                        time.sleep(.3)
+                        assert counter(a,"remote",0)==4
+                        assert not slow.done(), "independent backend call was serialized behind slow fixture"
+                        assert slow.result(timeout=10)["content"][0]["text"]=="slow"
                     assert counter(b,"fixture",9)==10
                     # Upstream list_changed notification marks the catalog dirty immediately.
                     for _ in range(10):
@@ -234,7 +242,7 @@ def run(binary):
                     failserver={"name":"broken","enabled":True,"connection":{"transport":"stdio","command":"muxivra-does-not-exist-xyz"}}
                     failed=admin("/servers/broken","PUT",failserver,policy["revision"])
                     assert admin("/servers/broken/check","POST")["server"]["status"]=="unavailable"
-                    fixed={"name":"broken","enabled":True,"allowed_tools":["counter"],"connection":{"transport":"stdio","command":fixture[0],"args":fixture[1:]}}
+                    fixed={"name":"broken","enabled":True,"reconnect_stateless":True,"allowed_tools":["counter","tool_002"],"connection":{"transport":"stdio","command":fixture[0],"args":fixture[1:]}}
                     admin("/servers/broken","PUT",fixed,failed["revision"])
                     assert admin("/servers/broken/check","POST")["server"]["status"]=="available"
                     empty_marker=Path(work)/"empty-starts.txt"
@@ -243,6 +251,13 @@ def run(binary):
                     fresh.call("tools/list")
                     fresh.tool("search_tools",{"query":"counter"})
                     assert not empty_marker.exists(), "denied backend was launched"
+                    assert counter(fresh,"broken",3)==3
+                    lost=fresh.tool("call_tool",{"name":"broken__tool_002","arguments":{}})
+                    assert lost.get("isError") is True,lost
+                    immediate=fresh.tool("call_tool",{"name":"broken__counter","arguments":{"value":1}})
+                    assert immediate.get("isError") is True,immediate
+                    time.sleep(2.5)
+                    assert counter(fresh,"broken",1)==1, "stateless reconnect must use a new upstream session"
                     print("PASS: management auth/config, data auth, health, tool inventory, migration, lifecycle, resources/prompts, 501 tools, stdio/HTTP, independent sessions, schema/policy, hybrid and revocation")
                 finally:
                     proc.terminate()

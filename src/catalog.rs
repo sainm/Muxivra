@@ -140,38 +140,66 @@ fn tokenize(s: &str) -> Vec<String> {
     if !word.is_empty() { words.push(word); }
     words
 }
-/// In-memory BM25; name/namespace tokens receive extra weight. No embedding service required.
-pub fn search(catalog: &Catalog, query: &str, backend: Option<&str>, limit: usize) -> Vec<Value> {
-    let query_terms: BTreeSet<_> = tokenize(query).into_iter().collect();
-    if query_terms.is_empty() { return vec![]; }
-    let mut documents = Vec::new();
-    let mut df: HashMap<String, usize> = HashMap::new();
-    for (name, entry) in catalog {
-        if backend.is_some_and(|b| b != entry.backend) { continue; }
-        for term in entry.frequencies.keys() { *df.entry(term.clone()).or_default() += 1; }
-        documents.push((name, entry, &entry.frequencies, entry.length));
+/// Cached BM25 statistics for all permitted documents and each backend filter.
+#[derive(Default)]
+struct Corpus {
+    count: usize,
+    length: usize,
+    df: HashMap<String,usize>,
+}
+impl Corpus {
+    fn add(&mut self, entry: &Entry) {
+        self.count += 1;
+        self.length += entry.length;
+        for term in entry.frequencies.keys() { *self.df.entry(term.clone()).or_default() += 1; }
     }
-    let n = documents.len() as f64;
-    let avg = if n > 0.0 { (documents.iter().map(|d| d.3).sum::<usize>() as f64 / n).max(1.0) } else { 1.0 };
-    let mut scored = Vec::new();
-    for (name, entry, freq, length) in documents {
-        let mut score = 0.0;
-        for term in &query_terms {
-            let tf = *freq.get(term).unwrap_or(&0) as f64;
-            let frequency = *df.get(term).unwrap_or(&0) as f64;
-            if tf > 0.0 {
-                let idf = ((n - frequency + 0.5) / (frequency + 0.5) + 1.0).ln();
-                score += idf * tf * 2.2 / (tf + 1.2 * (0.25 + 0.75 * length as f64 / avg));
+}
+pub struct SearchIndex {
+    catalog: Catalog,
+    all: Corpus,
+    by_backend: HashMap<String,Corpus>,
+}
+impl SearchIndex {
+    pub fn new(catalog: Catalog) -> Self {
+        let mut all = Corpus::default();
+        let mut by_backend = HashMap::<String,Corpus>::new();
+        for entry in catalog.values() {
+            all.add(entry);
+            by_backend.entry(entry.backend.clone()).or_default().add(entry);
+        }
+        Self { catalog, all, by_backend }
+    }
+    pub fn search(&self, query: &str, backend: Option<&str>, limit: usize) -> Vec<Value> {
+        let query_terms: BTreeSet<_> = tokenize(query).into_iter().collect();
+        if query_terms.is_empty() { return vec![]; }
+        let corpus = match backend { Some(b) => match self.by_backend.get(b) { Some(c) => c, None => return vec![] }, None => &self.all };
+        let n = corpus.count as f64;
+        let avg = if n > 0.0 { (corpus.length as f64 / n).max(1.0) } else { 1.0 };
+        let mut scored = Vec::new();
+        for (name, entry) in &self.catalog {
+            if backend.is_some_and(|b| b != entry.backend) { continue; }
+            let mut score = 0.0;
+            for term in &query_terms {
+                let tf = *entry.frequencies.get(term).unwrap_or(&0) as f64;
+                let frequency = *corpus.df.get(term).unwrap_or(&0) as f64;
+                if tf > 0.0 {
+                    let idf = ((n - frequency + 0.5) / (frequency + 0.5) + 1.0).ln();
+                    score += idf * tf * 2.2 / (tf + 1.2 * (0.25 + 0.75 * entry.length as f64 / avg));
+                }
+            }
+            if name.eq_ignore_ascii_case(query.trim()) || entry.original.eq_ignore_ascii_case(query.trim()) { score += 100.0; }
+            if score > 0.0 {
+                let description: String = entry.tool.description.as_deref().unwrap_or("").chars().take(400).collect();
+                scored.push((score, name.clone(), json!({"name": name, "server": entry.backend, "description": description})));
             }
         }
-        if name.eq_ignore_ascii_case(query.trim()) || entry.original.eq_ignore_ascii_case(query.trim()) { score += 100.0; }
-        if score > 0.0 {
-            let description: String = entry.tool.description.as_deref().unwrap_or("").chars().take(400).collect();
-            scored.push((score, name.clone(), json!({"name": name, "server": entry.backend, "description": description})));
-        }
+        scored.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+        scored.into_iter().take(limit.min(20)).map(|(_, _, value)| value).collect()
     }
-    scored.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
-    scored.into_iter().take(limit.min(20)).map(|(_, _, value)| value).collect()
+}
+#[cfg(test)]
+fn search(catalog: &Catalog, query: &str, backend: Option<&str>, limit: usize) -> Vec<Value> {
+    SearchIndex::new(catalog.clone()).search(query,backend,limit)
 }
 pub fn tool_definition(entry: &Entry) -> Value {
     json!({"name": entry.tool.name, "server": entry.backend, "description": entry.tool.description,
