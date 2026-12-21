@@ -2,6 +2,7 @@ name: Rust CI
 on:
   push:
     branches: [main]
+    tags: ["v*"]
   pull_request:
   workflow_dispatch:
 permissions:
@@ -20,18 +21,43 @@ jobs:
         run: rustup default stable
       - name: Unit tests
         run: cargo test --all-targets
-      - name: Release build
-        run: cargo build --release
+      - name: Debug build
+        run: cargo build
       - name: MCP and management integration (Linux)
         if: runner.os == 'Linux'
-        run: python3 tests/smoke.py target/release/muxivra
+        run: python3 tests/smoke.py target/debug/muxivra
       - name: MCP and management integration (Windows)
         if: runner.os == 'Windows'
-        run: python tests/smoke.py target/release/muxivra.exe
+        run: python tests/smoke.py target/debug/muxivra.exe
+      - name: Release build
+        run: cargo build --release
+      - name: Package Linux
+        if: runner.os == 'Linux'
+        run: python3 tests/package.py target/release/muxivra linux-x64
+      - name: Package Windows
+        if: runner.os == 'Windows'
+        run: python tests/package.py target/release/muxivra.exe windows-x64
       - uses: actions/upload-artifact@v4
         with:
           name: muxivra-${{ matrix.os }}
-          path: |
-            target/release/muxivra
-            target/release/muxivra.exe
+          path: dist/*
           if-no-files-found: error
+          retention-days: 14
+
+  publish:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: verify
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Publish verified release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: gh release create "$RELEASE_TAG" dist/* --verify-tag --generate-notes

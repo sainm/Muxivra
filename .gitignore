@@ -3,3 +3,6 @@
 /.env
 *.log
 *.exe
+
+/dist/
+__pycache__/

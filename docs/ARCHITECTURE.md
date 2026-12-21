@@ -20,19 +20,42 @@ Muxivra itself. External remote servers may have their own global state; verify
 their behavior before sharing. SDK timeouts/cancellation are best-effort and
 cannot undo side effects. Do not retry uncertain writes automatically.
 
-First version handles tools only; no resources/prompt proxying, sampling,
-elicitation, task continuations, legacy SSE, persistent session recovery,
-OAuth enrollment, or multi-user remote gateway. No automatic backend restart
-inside an existing session; open a fresh one after failure. Catalog refresh
-occurs on list/search/call after 30 seconds for existing connections; no push
-list_changed bridging yet. The management API shows last-observed availability;
-no background polling by default. Direct exposure fails if over budget instead
+The current version supports exact allowlisted resources and prompts with
+namespaced identifiers; no resource templates/subscriptions, sampling, elicitation,
+interactive continuations, legacy SSE, persistent sessions, or multi-user
+remote gateway. OAuth client-credentials acquisition is optional; general
+interactive authorization-code/PKCE enrollment and refresh are not implemented.
+Per-client sessions remain separate. Start enables and probes a service; stop
+disables the registration and cancels tracked connections; restart rotates the
+generation and probes, preserving configuration. New client sessions connect
+on demand. Do not silently reconnect a stateful backend or replay uncertain writes.
+The catalog refreshes on notification or a configurable TTL; upstream tool-list
+notifications are forwarded to downstream. Background polling is configurable,
+enabled for HTTP by default, opt-in for stdio. Management reports last-observed
+availability and schema inventory, not a guarantee of tool correctness. Direct exposure fails if over budget instead
 of silently dropping tools. The client's built-in tools also count toward its
 own quota, so configure a smaller gateway budget.
 
 Localhost is not an authentication boundary for untrusted local programs.
-The MCP data endpoint is local-only and intentionally not protected by the
-management token; grant only needed backend operations. For deployment with
+The MCP data endpoint is local-only and can require its own distinct bearer token; it never uses the management token automatically; grant only needed backend operations. For deployment with
 untrusted users/processes or remote access add authenticating data-plane policy,
 identity isolation, and review the threat model first. The admin token is
 privileged (can configure local subprocess commands); keep it private.
+
+## Runtime and policy
+- Lifecycle generation tokens are tied to each registered backend. Changes to a
+  backend configuration cancel all its old sessions and probes. Restart rotates
+  the generation without altering persisted configuration revision.
+- A management probe is an isolated connection and does not execute business
+  tools. Stopping a remote server disconnects Muxivra; it cannot shut down the
+  independently hosted server. SDK cancellation and process cleanup are
+  best-effort; external side effects and separately spawned process trees cannot
+  be guaranteed reversible.
+- Atomic policy updates set exposure and explicit per-server tool allowlists.
+  Reconnect after policy changes. No phase orchestration or AI required inside
+  Muxivra. A client may store its own reusable policies.
+- Recent audit events contain only event kind, backend name, time and outcome;
+  no tool arguments/results/credentials. In-memory ring retains 1024 events.
+- Client config preview never enables a backend or copies inline environment/
+  HTTP header credentials; review the output before registration. Export registers
+  only Muxivra, not individual upstreams.

@@ -4,7 +4,7 @@ Universal MCP Gateway — one gateway, every tool.
 
 A local-first Rust gateway intended to let Hisha, Copilot, Claude Code, Codex,
 and custom harnesses use multiple MCP servers without exposing every tool at
-once. **v0.1.0 is a development MVP**, not a production release.
+once. **v0.2.0 is a standalone development release candidate**. Production acceptance requires real-client and deployment testing.
 
 ## Build
 
@@ -53,10 +53,17 @@ servers through the protected management API or edit the YAML before launch.
 - Register/update: `PUT /api/v1/servers/{name}`
 - Delete: `DELETE /api/v1/servers/{name}`
 - Exposure configuration: `PUT /api/v1/exposure`
+- Inventory schemas: `GET /api/v1/servers/{name}/tools`
+- Bulk health: `POST /api/v1/servers/check-all`
+- Lifecycle: `POST /api/v1/servers/{name}/lifecycle/{start|stop|restart}`
+- Runtime events: `GET /api/v1/events`
+- Policy: `PUT /api/v1/policy`
+- Configuration conversion: import preview and client export
+- Optional MCP data-plane bearer token, independent of administration
 
 Read [Management API](docs/API.md) for authentication and revision-based updates.
 
-## Hisha integration
+## Hisha integration prototype
 
 Distribute the pinned native binary alongside Hisha; the VS Code extension host
 starts and stops its own process, selects a free loopback port before startup,
@@ -76,6 +83,14 @@ still listens on the configured loopback port. The sample
 A visible limit of 32 leaves room for the client's own built-in tools.
 Use [VS Code configuration](examples/vscode.mcp.json) to register the Gateway
 rather than separately registering the same backends again.
+
+## Releases
+GitHub Actions runs unit and protocol smoke tests on Windows and Linux, builds
+native binaries, packages zip files with SHA-256 checksums, and publishes
+a GitHub Release only for a successfully tested `v*` tag.
+The hosted CI tests use deterministic MCP fixtures; actual Copilot quota behavior,
+real OAuth providers, actual Playwright, and native VS Code extension packaging
+require independent acceptance testing.
 
 ## Scope
 

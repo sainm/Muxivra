@@ -13,6 +13,7 @@ import secrets
 
 BASE_DIR=Path(__file__).resolve().parent
 TOKEN=secrets.token_hex(32)
+DATA_TOKEN=secrets.token_hex(32)
 
 def free_port():
     with socket.socket() as sock:
@@ -41,8 +42,10 @@ def request(url, method="GET", data=None, headers=None):
                 if line.startswith("data:"):
                     event.append(line[5:].strip())
                 elif not line.strip() and event:
-                    candidate=json.loads("\n".join(event))
+                    payload="\n".join(event)
                     event=[]
+                    if not payload.strip(): continue
+                    candidate=json.loads(payload)
                     if "id" in candidate:
                         result=candidate
                         break
@@ -68,7 +71,7 @@ class MCP:
         data={"jsonrpc":"2.0","method":method}
         if params is not None: data["params"]=params
         if not notification: data["id"]=self.id
-        headers={"Accept":"application/json, text/event-stream","MCP-Protocol-Version":"2025-11-25"}
+        headers={"Accept":"application/json, text/event-stream","MCP-Protocol-Version":"2025-11-25","Authorization":"Bearer "+DATA_TOKEN}
         if self.session: headers["Mcp-Session-Id"]=self.session
         status,result,response_headers=request(self.url,"POST",data,headers)
         self.session=response_headers.get("Mcp-Session-Id",self.session)
@@ -97,13 +100,13 @@ def run(binary):
         with tempfile.TemporaryDirectory() as work:
             path=Path(work)/"gateway.yaml"
             path.write_text(json.dumps({
-                "gateway":{"listen":f"127.0.0.1:{port}","connect_timeout_secs":10},
+                "gateway":{"listen":f"127.0.0.1:{port}","connect_timeout_secs":10,"health_interval_secs":0,"data_token_env":"MUXIVRA_DATA_TOKEN"},
                 "servers":[
-                    {"name":"fixture","allow_all_tools":True,"connection":{"transport":"stdio","command":fixture[0],"args":fixture[1:]}},
+                    {"name":"fixture","allow_all_tools":True,"allowed_resources":["memory://manual"],"allowed_prompts":["hello"],"connection":{"transport":"stdio","command":fixture[0],"args":fixture[1:]}},
                     {"name":"remote","allowed_tools":["counter"],"connection":{"transport":"http","url":f"http://127.0.0.1:{remote_port}/mcp"}}
                 ]
             }),encoding="utf-8")
-            env=dict(os.environ,MUXIVRA_ADMIN_TOKEN=TOKEN)
+            env=dict(os.environ,MUXIVRA_ADMIN_TOKEN=TOKEN,MUXIVRA_DATA_TOKEN=DATA_TOKEN)
             logfile=Path(work)/"gateway.log"
             with logfile.open("w+") as log:
                 proc=subprocess.Popen([binary,"--config",str(path)],env=env,stdout=log,stderr=log)
@@ -122,6 +125,7 @@ def run(binary):
                         assert code==expected,(path,code,result)
                         return result
                     assert request(base+"/api/v1/config")[0]==401
+                    assert request(base+"/mcp","POST",{"jsonrpc":"2.0","id":1,"method":"ping"}, {"Accept":"application/json, text/event-stream"})[0]==401
                     assert request(base+"/api/v1/config",headers=dict(auth,Origin="http://evil.example"))[0]==403
                     before=admin("/servers")
                     assert {s["status"] for s in before["servers"]}=={"unchecked"}
@@ -129,7 +133,21 @@ def run(binary):
                     assert (checked["status"],checked["total_tools"],checked["permitted_tools"])==("available",501,501),checked
                     http_checked=admin("/servers/remote/check","POST")["server"]
                     assert (http_checked["status"],http_checked["total_tools"],http_checked["permitted_tools"])==("available",501,1),http_checked
+                    inventory=admin("/servers/fixture/tools?offset=100&limit=20")["inventory"]
+                    assert inventory["total"]==501 and len(inventory["tools"])==20 and inventory["next_offset"]==120,inventory
+                    assert admin("/servers/check-all","POST")["servers"][0]["status"]=="available"
+                    imported=admin("/import/preview","POST",{"format":"vscode","content":json.dumps({"servers":{"sample":{"type":"stdio","command":"example"}}})})
+                    assert imported["servers"][0]["enabled"] is False
+                    assert admin("/config/export/vscode")["servers"]["muxivra"]["url"]==base+"/mcp"
                     a=MCP(base+"/mcp"); b=MCP(base+"/mcp")
+                    resources=a.call("resources/list")["resources"]
+                    assert len(resources)==1 and resources[0]["uri"].startswith("muxivra://resource/")
+                    uri=resources[0]["uri"]
+                    assert a.call("resources/read",{"uri":uri})["contents"][0]["uri"]==uri
+                    a.call("resources/read",{"uri":"memory://private"},error=True)
+                    assert [p["name"] for p in a.call("prompts/list")["prompts"]]==["fixture__hello"]
+                    assert a.call("prompts/get",{"name":"fixture__hello"})["messages"][0]["content"]["text"]=="Hello fixture"
+                    a.call("prompts/get",{"name":"fixture__private"},error=True)
                     assert {t["name"] for t in a.call("tools/list")["tools"]}=={"search_tools","get_tool","call_tool"}
                     found=a.tool("search_tools",{"query":"fixture__tool_451","limit":1})
                     assert found["structuredContent"]["tools"][0]["name"]=="fixture__tool_451",found
@@ -147,6 +165,17 @@ def run(binary):
                     a.tool("get_tool",{"name":"remote__tool_001"},error=True)
                     a.tool("fixture__counter",{"value":1},error=True)
                     rev=admin("/config")["revision"]
+                    admin("/servers/fixture/lifecycle/restart","POST",revision=rev)
+                    a.tool("get_tool",{"name":"fixture__counter"},error=True)
+                    restarted=MCP(base+"/mcp")
+                    assert counter(restarted,"fixture",1)==1
+                    stop=admin("/servers/fixture/lifecycle/stop","POST",revision=rev)
+                    assert admin("/servers/fixture")["server"]["status"]=="disabled"
+                    restarted.tool("get_tool",{"name":"fixture__counter"},error=True)
+                    start=admin("/servers/fixture/lifecycle/start","POST",revision=stop["revision"])
+                    assert admin("/servers/fixture/check","POST")["server"]["status"]=="available"
+                    rev=start["revision"]
+                    assert len(admin("/events")["events"])>0
                     new=admin("/exposure","PUT",{"mode":"hybrid","max_visible_tools":4,"pinned_tools":["fixture__counter"]},rev)
                     admin("/exposure","PUT",{"mode":"search","max_visible_tools":32,"pinned_tools":[]},rev,409)
                     hybrid=MCP(base+"/mcp")
@@ -159,7 +188,7 @@ def run(binary):
                     assert len(newer.call("tools/list")["tools"])==3
                     admin("/servers/remote","DELETE",revision=update["revision"])
                     assert len(admin("/servers")["servers"])==1
-                    print("PASS: management auth/config, health, 501 tools, stdio/HTTP, independent sessions, schema/policy, hybrid and revocation")
+                    print("PASS: management auth/config, data auth, health, tool inventory, migration, lifecycle, resources/prompts, 501 tools, stdio/HTTP, independent sessions, schema/policy, hybrid and revocation")
                 finally:
                     proc.terminate()
                     try: proc.wait(timeout=10)
@@ -171,5 +200,46 @@ def run(binary):
         try: remote.wait(timeout=10)
         except subprocess.TimeoutExpired: remote.kill(); remote.wait()
 
+def run_stdio(binary):
+    with tempfile.TemporaryDirectory() as work:
+        path=Path(work)/"gateway.yaml"
+        path.write_text(json.dumps({
+            "gateway":{"transport":"stdio","listen":f"127.0.0.1:{free_port()}","health_interval_secs":5,"probe_stdio":True},
+            "servers":[{"name":"fixture","allowed_tools":["counter"],"connection":{"transport":"stdio","command":sys.executable,"args":[str(BASE_DIR/"mock_mcp.py")]}}]
+        }),encoding="utf-8")
+        port=json.loads(path.read_text())["gateway"]["listen"]
+        with (Path(work)/"stderr.log").open("w+") as log:
+            proc=subprocess.Popen([binary,"--config",str(path)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log,
+                text=True,encoding="utf-8",env=dict(os.environ,MUXIVRA_ADMIN_TOKEN=TOKEN))
+            try:
+                def call(method,params=None,ident=1):
+                    msg={"jsonrpc":"2.0","method":method}
+                    if params is not None: msg["params"]=params
+                    if ident is not None: msg["id"]=ident
+                    proc.stdin.write(json.dumps(msg)+"\n"); proc.stdin.flush()
+                    if ident is None: return None
+                    while True:
+                        line=proc.stdout.readline()
+                        assert line,"stdio gateway closed"
+                        response=json.loads(line)
+                        if response.get("id")==ident: return response["result"]
+                call("initialize",{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"smoke","version":"1"}})
+                call("notifications/initialized",ident=None)
+                assert len(call("tools/list")["tools"])==3
+                result=call("tools/call",{"name":"call_tool","arguments":{"name":"fixture__counter","arguments":{"value":7}}})
+                assert result["structuredContent"]["count"]==7
+                for _ in range(25):
+                    status=request("http://"+port+"/api/v1/servers",headers={"Authorization":"Bearer "+TOKEN})[1]["servers"][0]
+                    if status["source"]=="probe" and status["status"]=="available": break
+                    time.sleep(.5)
+                else: raise AssertionError("scheduled health probe did not complete")
+                print("PASS: native stdio frontend and background stdio probe")
+            finally:
+                if proc.stdin: proc.stdin.close()
+                try: proc.wait(timeout=5)
+                except subprocess.TimeoutExpired: proc.kill();proc.wait()
+                log.seek(0);print(log.read()[-4000:])
+
 if __name__=="__main__":
     run(str(Path(sys.argv[1]).resolve()))
+    run_stdio(str(Path(sys.argv[1]).resolve()))

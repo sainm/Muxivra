@@ -54,7 +54,7 @@ alternative for trusted servers. For authenticated HTTP backends use
 `bearer_token_env` (name of an environment variable; HTTPS required except loopback).
 Process `env` values are saved in the local config: prefer `inherit_env` for credentials.
 
-Registration does not execute the command or test its availability automatically.
+Registration itself does not execute the command; enabled HTTP backends may be checked by scheduled polling.
 The client can now POST the check endpoint. Use GET to poll/check the result.
 
 ## Status response
@@ -87,7 +87,7 @@ last-observed, not guaranteed current. Zero permitted tools is valid and shown
 separately. The active probe creates a temporary connection; never calls business
 tools. It may start a configured stdio process, so use on demand rather than
 aggressively polling. GET does not launch MCP processes. Error codes intentionally
-omit URLs, arguments, and backend credentials. Detailed error tracing is future work.
+omit URLs, arguments, and backend credentials. A bounded recent-event log is available via GET /api/v1/events.
 
 ## Change semantics
 
@@ -99,3 +99,68 @@ unavailable to existing sessions on subsequent requests; in-flight calls are not
 rolled back. Reconnect the MCP client after changes to see additions. Availability
 observations reset when the configuration changes. HTTP/stdio deployment settings
 are startup settings and cannot be changed through these endpoints.
+
+## Operational endpoints (v0.2)
+| Method | Path | Behavior |
+|---|---|---|
+| POST | /api/v1/servers/check-all | Probe enabled backends with concurrency four; returns states |
+| GET | /api/v1/servers/{name}/tools?offset=0&limit=50 | Last observed tool inventory, full schemas and permitted flag, max 100 per page |
+| POST | /api/v1/servers/{name}/lifecycle/start | Persist enabled=true and probe; returns resulting status |
+| POST | /api/v1/servers/{name}/lifecycle/stop | Persist enabled=false; cancel old processes and connections |
+| POST | /api/v1/servers/{name}/lifecycle/restart | Rotate runtime generation, cancel old connections, probe |
+| GET | /api/v1/events?after=0&limit=100 | Bounded in-memory sanitized event history |
+| POST | /api/v1/import/preview | Convert VS Code/Claude JSON or Codex TOML to disabled registrations |
+| GET | /api/v1/config/export/{format} | Generate a single gateway registration for vscode, claude, codex |
+| PUT | /api/v1/policy | Atomic exposure + server tool allowlists |
+Lifecycle and policy writes require If-Match. Restart does not change the YAML
+revision. All three operations require a fresh downstream session to obtain new
+connections. A successful start can return an unavailable health result: the
+registration is enabled but its MCP is not usable yet. Stop does not stop a
+remotely hosted MCP process. Individual stdio child cleanup is managed by the
+SDK; arbitrary external descendants or remote side effects are not guaranteed
+to be terminated. There is no automatic replay of a business tool.
+
+Bulk checks can take multiple connect-timeout intervals. Use status polling for
+the result of long checks. Health data is a snapshot; tools are cached after
+successful discovery, and cleared on failed observations. The default scheduled
+check interval is 60 seconds, only HTTP unless probe_stdio is true; 0 disables it.
+The gateway data token is optional but recommended for untrusted local clients:
+set gateway.data_token_env and a distinct environment value (24+ characters).
+MCP requests also reject nonlocal Host/Origin requests. Management token never
+grants MCP data access automatically.
+
+### Atomic workflow policy
+```json
+{
+  "exposure": {"mode":"hybrid","max_visible_tools":8,"pinned_tools":["knowledge__search_documents"]},
+  "server_tools": {"knowledge":["search_documents","get_document"],"graph":["query"],"playwright":[]}
+}
+```
+The listed server allowlists fully replace their previous lists. Unlisted
+servers remain unchanged. Include all servers for a restrictive stage policy.
+Use a fresh downstream session after applying. This is not a per-user/session
+authorization mechanism.
+
+### Configuration import
+```json
+{"format":"vscode","content":"{"servers":{"sample":{"type":"stdio","command":"sample-mcp"}}}"}
+```
+Returns `servers`, `warnings`, `skipped`, and `preview_only`. Review each
+entry before PUT registration, set explicit allowed tools, then enable it.
+Deprecated SSE entries are skipped; arbitrary headers and inline env values
+are intentionally omitted. Client-specific placeholders require manual review.
+Codex export contains TOML in content; other export formats are JSON.
+
+### Resources, prompts and OAuth
+Exact resource URIs in allowed_resources and prompt names in allowed_prompts
+are permitted; default empty denies both. Resource list/read and prompt list/get
+proxy those items from live independent upstream sessions. No template or
+subscription/interactive continuation support.
+HTTP connections optionally accept OAuth client credentials configuration:
+```json
+{"transport":"http","url":"https://mcp.example.com/mcp","oauth":{"token_url":"https://auth.example.com/token","client_id_env":"MCP_CLIENT_ID","client_secret_env":"MCP_CLIENT_SECRET","scope":"mcp:read","resource":"https://mcp.example.com/mcp"}}
+```
+Requires HTTPS. Credentials come from environment; each fresh connection uses
+a client_credentials grant, with optional scope/resource. Authorization-code
+login, dynamic client registration and live token refresh are not in this version;
+use externally acquired bearer tokens when a server requires user authorization.

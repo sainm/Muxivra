@@ -5,6 +5,11 @@ gateway:
   management_token_env: MUXIVRA_ADMIN_TOKEN
   connect_timeout_secs: 15
   call_timeout_secs: 90
+  health_interval_secs: 60
+  probe_stdio: false
+  catalog_refresh_secs: 30
+  # Set to MUXIVRA_DATA_TOKEN and supply an independent environment token to enforce data auth.
+  data_token_env: null
 exposure:
   mode: search
   max_visible_tools: 32

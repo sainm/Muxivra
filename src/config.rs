@@ -25,11 +25,16 @@ pub struct GatewayConfig {
     pub management_token_env: String,
     pub connect_timeout_secs: u64,
     pub call_timeout_secs: u64,
+    /// Zero disables polling. Stdio polling is opt-in because startup may have side effects.
+    pub health_interval_secs: u64,
+    pub probe_stdio: bool,
+    pub catalog_refresh_secs: u64,
+    pub data_token_env: Option<String>,
 }
 impl Default for GatewayConfig {
     fn default() -> Self {
         Self { transport: FrontTransport::Http, listen: "127.0.0.1:8080".parse().expect("constant address"),
-            management_token_env: "MUXIVRA_ADMIN_TOKEN".into(), connect_timeout_secs: 15, call_timeout_secs: 90 }
+            management_token_env: "MUXIVRA_ADMIN_TOKEN".into(), connect_timeout_secs: 15, call_timeout_secs: 90, health_interval_secs: 60, probe_stdio: false, catalog_refresh_secs: 30, data_token_env: None }
     }
 }
 #[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
@@ -49,7 +54,7 @@ impl Default for ExposureConfig {
 #[serde(default, deny_unknown_fields)]
 pub struct SearchConfig { pub top_k: usize }
 impl Default for SearchConfig { fn default() -> Self { Self { top_k: 5 } } }
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct ServerConfig {
     pub name: String,
@@ -59,6 +64,10 @@ pub struct ServerConfig {
     pub allow_all_tools: bool,
     #[serde(default)]
     pub allowed_tools: Vec<String>,
+    #[serde(default)]
+    pub allowed_resources: Vec<String>,
+    #[serde(default)]
+    pub allowed_prompts: Vec<String>,
     #[serde(rename = "connection")]
     pub transport: BackendTransport,
 }
@@ -76,7 +85,18 @@ pub enum BackendTransport {
     Http {
         url: String,
         #[serde(default)] bearer_token_env: Option<String>,
+        #[serde(default)] oauth: Option<OAuthConfig>,
     },
+}
+/// Explicit OAuth client-credentials enrollment for machine-to-machine MCPs.
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct OAuthConfig {
+    pub token_url: String,
+    pub client_id_env: String,
+    pub client_secret_env: String,
+    #[serde(default)] pub scope: Option<String>,
+    #[serde(default)] pub resource: Option<String>,
 }
 impl BackendTransport {
     pub fn label(&self) -> &'static str {
@@ -105,6 +125,9 @@ impl Config {
         ensure!(self.gateway.listen.ip().is_loopback(), "MVP HTTP listener must bind to loopback");
         ensure!(self.gateway.listen.port() != 0, "listen port must not be zero");
         ensure!(!self.gateway.management_token_env.trim().is_empty(), "management_token_env must not be empty");
+        ensure!(self.gateway.health_interval_secs == 0 || (5..=3600).contains(&self.gateway.health_interval_secs), "health interval must be zero or 5..=3600 seconds");
+        ensure!((1..=3600).contains(&self.gateway.catalog_refresh_secs), "catalog refresh interval must be 1..=3600 seconds");
+        if let Some(env) = &self.gateway.data_token_env { ensure!(!env.trim().is_empty(), "empty data token environment name"); }
         ensure!((1..=120).contains(&self.gateway.connect_timeout_secs), "connect timeout must be 1..=120 seconds");
         ensure!((1..=1800).contains(&self.gateway.call_timeout_secs), "call timeout must be 1..=1800 seconds");
         ensure!((1..=128).contains(&self.exposure.max_visible_tools), "visible tool limit must be 1..=128");
@@ -133,10 +156,17 @@ impl Config {
             ensure!(!server.allow_all_tools || server.allowed_tools.is_empty(), "choose explicit allowed_tools or allow_all_tools for {n}");
             match &server.transport {
                 BackendTransport::Stdio { command, .. } => ensure!(!command.trim().is_empty(), "missing command for {n}"),
-                BackendTransport::Http { url, bearer_token_env } => {
+                BackendTransport::Http { url, bearer_token_env, oauth } => {
                     let parsed = url::Url::parse(url).with_context(|| format!("invalid URL for {n}"))?;
                     ensure!(matches!(parsed.scheme(), "http" | "https") && parsed.host_str().is_some(), "HTTP(S) URL required for {n}");
                     ensure!(parsed.username().is_empty() && parsed.password().is_none() && parsed.fragment().is_none(), "credentials or fragment in URL are not permitted for {n}");
+                    ensure!(bearer_token_env.is_none() || oauth.is_none(), "choose bearer_token_env or oauth for {n}");
+                    if let Some(oauth) = oauth {
+                        let token_url = url::Url::parse(&oauth.token_url).context("invalid OAuth token URL")?;
+                        ensure!(token_url.scheme() == "https" && token_url.host_str().is_some() && token_url.username().is_empty() && token_url.password().is_none() && token_url.fragment().is_none(), "OAuth token URL must be HTTPS without embedded credentials");
+                        ensure!(parsed.scheme() == "https", "OAuth protected MCP must use HTTPS");
+                        ensure!(!oauth.client_id_env.trim().is_empty() && !oauth.client_secret_env.trim().is_empty(), "OAuth environment names required");
+                    }
                     if let Some(env) = bearer_token_env {
                         ensure!(!env.trim().is_empty(), "empty token environment variable for {n}");
                         let local = matches!(parsed.host_str(), Some("localhost" | "127.0.0.1" | "[::1]" | "::1"));

@@ -34,6 +34,16 @@ async fn main() -> Result<()> {
     else { tracing::warn!("management API disabled: set the configured token environment variable"); }
     let app = management::router(Management::new(store.clone(), token));
     let shutdown = CancellationToken::new();
+    let data_token: Option<Arc<str>> = match &snapshot.config.gateway.data_token_env {
+        Some(name) => {
+            let value = std::env::var(name).context("configured data token environment variable missing")?;
+            ensure!(value.len() >= 24, "data token must contain at least 24 characters");
+            ensure!(std::env::var(&snapshot.config.gateway.management_token_env).ok().as_ref() != Some(&value),"admin and data tokens must differ");
+            Some(Arc::from(value))
+        },
+        None => None
+    };
+    let poller = tokio::spawn(muxivra::health::poll(store.clone(), shutdown.child_token()));
     let listener = TcpListener::bind(snapshot.config.gateway.listen).await.context("bind local HTTP listener")?;
     tracing::info!(address = %listener.local_addr()?, mode = ?snapshot.config.gateway.transport, "Muxivra listening");
     match snapshot.config.gateway.transport {
@@ -45,9 +55,13 @@ async fn main() -> Result<()> {
                 StreamableHttpServerConfig::default().with_legacy_session_mode(true)
                     .with_cancellation_token(shutdown.child_token()),
             );
-            let app = app.route_service("/mcp",service);
+            let data = axum::Router::new().route_service("/mcp",service)
+                .route_layer(axum::middleware::from_fn_with_state(data_token,management::data_guard));
+            let app = app.merge(data);
+            let shutdown_store = store.clone();
             axum::serve(listener,app).with_graceful_shutdown(async move {
                 let _ = tokio::signal::ctrl_c().await;
+                shutdown_store.stop_all();
                 shutdown.cancel();
             }).await?;
         }
@@ -56,14 +70,16 @@ async fn main() -> Result<()> {
             let web = tokio::spawn(async move {
                 axum::serve(listener,app).with_graceful_shutdown(token.cancelled_owned()).await
             });
-            let gateway = Gateway::new(store.clone()).serve(stdio()).await.context("stdio MCP connection")?;
+            let gateway = Gateway::new(store.clone()).serve_with_ct(stdio(), shutdown.child_token()).await.context("stdio MCP connection")?;
             tokio::select! {
                 result = gateway.waiting() => { result?; }
                 _ = tokio::signal::ctrl_c() => {}
             }
+            store.stop_all();
             shutdown.cancel();
             web.await??;
         }
     }
+    poller.abort();
     Ok(())
 }

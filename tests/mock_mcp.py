@@ -19,7 +19,7 @@ def handle(req, state):
     method = req["method"]
     params = req.get("params", {})
     if method == "initialize":
-        result = {"protocolVersion": "2025-11-25", "capabilities": {"tools": {}},
+        result = {"protocolVersion": "2025-11-25", "capabilities": {"tools": {"listChanged":True},"resources":{},"prompts":{}},
                   "serverInfo": {"name": "muxivra-fixture", "version": "0.1.0"}}
     elif method == "tools/list":
         start = int(params.get("cursor", "0"))
@@ -34,6 +34,14 @@ def handle(req, state):
             result = {"content": [{"type":"text","text":str(state["count"])}], "structuredContent":{"count":state["count"]},"isError":False}
         else:
             result = {"content": [{"type":"text","text":name}], "isError":False}
+    elif method == "resources/list":
+        result={"resources":[{"uri":"memory://manual","name":"manual","mimeType":"text/plain"},{"uri":"memory://private","name":"private"}]}
+    elif method == "resources/read":
+        result={"contents":[{"uri":params["uri"],"mimeType":"text/plain","text":"Fixture manual"}]}
+    elif method == "prompts/list":
+        result={"prompts":[{"name":"hello","description":"Public fixture"},{"name":"private"}]}
+    elif method == "prompts/get":
+        result={"messages":[{"role":"user","content":{"type":"text","text":"Hello fixture"}}]}
     elif method == "ping":
         result = {}
     else:

@@ -1,16 +1,18 @@
 use crate::{
     config::{ExposureConfig, ServerConfig},
+    health, migration,
     store::{ConfigStore, Snapshot, StoreError},
 };
 use axum::{
     Json, Router,
-    extract::{Path, State, Request},
+    extract::{Path, State, Request, Query},
     http::{HeaderMap, StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::{get, post, put},
 };
 use serde_json::{Value, json};
+use serde::Deserialize;
 use std::sync::Arc;
 
 #[derive(Clone)]
@@ -31,6 +33,13 @@ pub fn router(management: Management) -> Router {
         .route("/api/v1/servers", get(servers))
         .route("/api/v1/servers/{name}", get(server).put(put_server).delete(delete_server))
         .route("/api/v1/servers/{name}/check", post(check_server))
+        .route("/api/v1/servers/check-all", post(check_all))
+        .route("/api/v1/servers/{name}/tools", get(tools))
+        .route("/api/v1/servers/{name}/lifecycle/{action}", post(lifecycle))
+        .route("/api/v1/events", get(events))
+        .route("/api/v1/import/preview", post(import_preview))
+        .route("/api/v1/config/export/{format}", get(export_config))
+        .route("/api/v1/policy", put(put_policy))
         .route("/api/v1/exposure", put(put_exposure))
         .route_layer(middleware::from_fn_with_state(management.clone(), guard))
         .with_state(management)
@@ -98,7 +107,7 @@ async fn check_server(State(state): State<Management>, Path(name): Path<String>)
         return error(StatusCode::NOT_FOUND,"SERVER_NOT_FOUND","Unknown MCP server");
     };
     // Run a real initialize + tools/list. The separate connection is never shared with a test run.
-    match snapshot.health.probe(backend,&snapshot.config).await {
+    match health::check_one(&state.store, &snapshot, backend).await {
         Some(status) => Json(json!({"revision":snapshot.revision,"server":status})).into_response(),
         None => error(StatusCode::NOT_FOUND,"SERVER_NOT_FOUND","Unknown MCP server"),
     }
@@ -129,4 +138,109 @@ async fn put_exposure(State(state): State<Management>, headers: HeaderMap, Json(
         Ok(result) => change_response(result),
         Err(_) => error(StatusCode::INTERNAL_SERVER_ERROR,"CONFIG_WRITE_FAILED","Configuration worker failed"),
     }
+}
+
+#[derive(Deserialize)]
+struct Page { offset: Option<usize>, limit: Option<usize>, after: Option<u64> }
+async fn tools(State(state): State<Management>, Path(name): Path<String>, Query(page): Query<Page>) -> Response {
+    let snapshot = state.store.snapshot();
+    let Some(server) = snapshot.config.servers.iter().find(|s| s.name == name) else { return error(StatusCode::NOT_FOUND,"SERVER_NOT_FOUND","Unknown MCP server"); };
+    match snapshot.health.tools(server, page.offset.unwrap_or(0), page.limit.unwrap_or(50)) {
+        Some(value) => Json(json!({"revision":snapshot.revision,"inventory":value})).into_response(),
+        None => error(StatusCode::NOT_FOUND,"SERVER_NOT_FOUND","Unknown MCP server")
+    }
+}
+async fn check_all(State(state): State<Management>) -> Json<Value> {
+    let snapshot = state.store.snapshot();
+    health::check_all(state.store, snapshot.clone(), false).await;
+    Json(json!({"revision":snapshot.revision,"servers":snapshot.health.all()}))
+}
+async fn events(State(state): State<Management>, Query(page): Query<Page>) -> Json<Value> {
+    Json(json!({"events":state.store.audit.recent(page.after.unwrap_or(0), page.limit.unwrap_or(100)),
+        "retention":1024,"persistent":false}))
+}
+async fn lifecycle(State(state): State<Management>, Path((name, action)): Path<(String,String)>, headers: HeaderMap) -> Response {
+    let expected = match revision(&headers) { Ok(r) => r.to_owned(), Err(e) => return e };
+    if !state.store.snapshot().config.servers.iter().any(|s| s.name == name) {
+        return error(StatusCode::NOT_FOUND,"SERVER_NOT_FOUND","Unknown MCP server");
+    }
+    if !matches!(action.as_str(), "start" | "stop" | "restart") { return error(StatusCode::BAD_REQUEST,"INVALID_ACTION","Use start, stop or restart"); }
+    let control = state.store.clone();
+    let server_name = name.clone();
+    let should_probe = action != "stop";
+    let result = tokio::task::spawn_blocking(move || {
+        let result = match action.as_str() {
+            "start" => state.store.set_enabled(&expected,&name,true),
+            "stop" => state.store.set_enabled(&expected,&name,false),
+            _ => state.store.restart(&expected,&name)
+        };
+        if result.is_ok() { state.store.audit.record("lifecycle",Some(&name),"ok"); }
+        result
+    }).await;
+    match result {
+        Ok(Ok(snapshot)) => {
+            let status = if should_probe {
+                if let Some(server) = snapshot.config.servers.iter().find(|s| s.name == server_name) {
+                    health::check_one(&control,&snapshot,server).await
+                } else { None }
+            } else { snapshot.health.get(&server_name) };
+            Json(json!({"revision":snapshot.revision,"server":status,"reconnect_required":true,"applies_to":"new_sessions"})).into_response()
+        }
+        Ok(Err(e)) => change_response(Err(e)),
+        Err(_) => error(StatusCode::INTERNAL_SERVER_ERROR,"LIFECYCLE_FAILED","Lifecycle worker failed")
+    }
+}
+async fn import_preview(Json(request): Json<migration::ImportRequest>) -> Response {
+    match migration::preview(request) {
+        Ok(value) => Json(value).into_response(),
+        Err(_) => error(StatusCode::BAD_REQUEST,"INVALID_IMPORT","Invalid client configuration or unsupported format")
+    }
+}
+async fn export_config(State(state): State<Management>, Path(format): Path<String>) -> Response {
+    let snapshot = state.store.snapshot();
+    if snapshot.config.gateway.transport != crate::config::FrontTransport::Http {
+        return error(StatusCode::BAD_REQUEST,"HTTP_REQUIRED","This export registers the HTTP gateway; select HTTP frontend");
+    }
+    match migration::export_gateway(&format,&format!("http://{}/mcp", snapshot.config.gateway.listen),snapshot.config.gateway.data_token_env.is_some()) {
+        Ok(value) => Json(value).into_response(),
+        Err(_) => error(StatusCode::BAD_REQUEST,"INVALID_FORMAT","Use vscode, claude or codex")
+    }
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Policy {
+    exposure: ExposureConfig,
+    // Each entry replaces that server's tool allowlist; unspecified servers are unchanged.
+    server_tools: std::collections::BTreeMap<String, Vec<String>>,
+}
+async fn put_policy(State(state): State<Management>,headers: HeaderMap,Json(policy): Json<Policy>) -> Response {
+    let expected = match revision(&headers) { Ok(r) => r.to_owned(), Err(e) => return e };
+    let result = tokio::task::spawn_blocking(move || state.store.change(&expected, |cfg| {
+        cfg.exposure = policy.exposure;
+        for (name, allowed) in policy.server_tools {
+            let server = cfg.servers.iter_mut().find(|s| s.name == name).ok_or_else(|| anyhow::anyhow!("unknown server in policy"))?;
+            server.allow_all_tools = false;
+            server.allowed_tools = allowed;
+        }
+        Ok(())
+    })).await;
+    match result { Ok(result) => change_response(result), Err(_) => error(StatusCode::INTERNAL_SERVER_ERROR,"CONFIG_WRITE_FAILED","Policy worker failed") }
+}
+
+/// Frontend HTTP data plane protection. Independent token; never accepts an admin token by default.
+pub async fn data_guard(State(token): State<Option<Arc<str>>>, req: Request, next: Next) -> Response {
+    let headers = req.headers();
+    let local_host = headers.get(header::HOST).and_then(|h| h.to_str().ok())
+        .and_then(|h| h.parse::<axum::http::uri::Authority>().ok())
+        .is_some_and(|a| matches!(a.host(), "127.0.0.1" | "localhost" | "[::1]" | "::1"));
+    if !local_host || headers.contains_key(header::ORIGIN) {
+        return error(StatusCode::FORBIDDEN,"LOCAL_ONLY","Use a local native MCP client");
+    }
+    if let Some(token) = token {
+        let provided = headers.get(header::AUTHORIZATION).and_then(|h| h.to_str().ok()).and_then(|h| h.strip_prefix("Bearer "));
+        if !provided.is_some_and(|v| constant_time_eq(v.as_bytes(), token.as_bytes())) {
+            return error(StatusCode::UNAUTHORIZED,"MCP_UNAUTHORIZED","Data-plane bearer token is required");
+        }
+    }
+    next.run(req).await
 }

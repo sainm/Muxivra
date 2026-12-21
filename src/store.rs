@@ -1,17 +1,19 @@
 use anyhow::{Context, Result, ensure};
 use sha2::{Digest, Sha256};
-use std::{io::Write, path::{Path, PathBuf}, sync::{Arc, RwLock}, time::{SystemTime, UNIX_EPOCH}};
-use crate::{config::{Config, ExposureConfig, ServerConfig}, health::Health};
+use std::{io::Write, path::{Path, PathBuf}, collections::BTreeMap, sync::{Arc, RwLock}, time::{SystemTime, UNIX_EPOCH}};
+use crate::{config::{Config, ExposureConfig, ServerConfig}, health::Health, runtime::{Audit, Generation}};
 
 #[derive(Clone)]
 pub struct Snapshot {
     pub config: Arc<Config>,
     pub revision: String,
     pub health: Arc<Health>,
+    pub generations: BTreeMap<String, Generation>,
 }
 pub struct ConfigStore {
     path: PathBuf,
     current: RwLock<Snapshot>,
+    pub audit: Audit,
 }
 fn revision(data: &[u8]) -> String {
     Sha256::digest(data).iter().map(|b| format!("{b:02x}")).collect()
@@ -22,8 +24,9 @@ impl ConfigStore {
         let bytes = std::fs::read(&path)?;
         let config = Config::load(&path)?;
         ensure!(std::fs::read(&path)? == bytes, "config changed while reading; retry");
-        let snapshot = Snapshot { health: Arc::new(Health::new(&config)), config: Arc::new(config), revision: revision(&bytes) };
-        Ok(Self { path, current: RwLock::new(snapshot) })
+        let generations = config.servers.iter().map(|s| (s.name.clone(), Generation::default())).collect();
+        let snapshot = Snapshot { generations, health: Arc::new(Health::new(&config)), config: Arc::new(config), revision: revision(&bytes) };
+        Ok(Self { path, current: RwLock::new(snapshot), audit: Audit::default() })
     }
     pub fn snapshot(&self) -> Snapshot {
         self.current.read().unwrap_or_else(|e| e.into_inner()).clone()
@@ -40,8 +43,40 @@ impl ConfigStore {
         let bytes = serde_yaml::to_string(&config).map_err(|_| StoreError::Io)?.into_bytes();
         if bytes == disk { return Ok(state.clone()); }
         atomic_write(&self.path, &bytes).map_err(|_| StoreError::Io)?;
-        *state = Snapshot { health: Arc::new(Health::new(&config)), config: Arc::new(config), revision: revision(&bytes) };
+        let generations = config.servers.iter().map(|server| {
+            let same = state.config.servers.iter().any(|s| s == server);
+            let generation = if same { state.generations.get(&server.name).cloned().unwrap_or_default() } else { Generation::default() };
+            (server.name.clone(), generation)
+        }).collect();
+        for (name, old) in &state.generations {
+            let unchanged = config.servers.iter().find(|s| &s.name == name).is_some_and(|s| state.config.servers.iter().any(|o| o == s));
+            if !unchanged { old.0.cancel(); }
+        }
+        self.audit.record("config_changed", None, "ok");
+        *state = Snapshot { generations, health: Arc::new(Health::new(&config)), config: Arc::new(config), revision: revision(&bytes) };
         Ok(state.clone())
+    }
+    pub fn set_enabled(&self, revision: &str, name: &str, enabled: bool) -> Result<Snapshot, StoreError> {
+        self.change(revision, |cfg| {
+            let server = cfg.servers.iter_mut().find(|s| s.name == name).ok_or_else(|| anyhow::anyhow!("server not found"))?;
+            server.enabled = enabled;
+            Ok(())
+        })
+    }
+    pub fn restart(&self, expected: &str, name: &str) -> Result<Snapshot, StoreError> {
+        let mut state = self.current.write().unwrap_or_else(|e| e.into_inner());
+        let disk = std::fs::read(&self.path).map_err(|_| StoreError::Io)?;
+        if state.revision != expected || revision(&disk) != expected { return Err(StoreError::Conflict); }
+        if !state.config.servers.iter().any(|s| s.name == name && s.enabled) {
+            return Err(StoreError::Invalid("enable the server before restarting".into()));
+        }
+        if let Some(old) = state.generations.insert(name.into(), Generation::default()) { old.0.cancel(); }
+        state.health = Arc::new(Health::new(&state.config));
+        self.audit.record("restart", Some(name), "ok");
+        Ok(state.clone())
+    }
+    pub fn stop_all(&self) {
+        for generation in self.snapshot().generations.values() { generation.0.cancel(); }
     }
     pub fn put_server(&self, revision: &str, mut server: ServerConfig) -> Result<Snapshot, StoreError> {
         if let crate::config::BackendTransport::Stdio { cwd: Some(cwd), .. } = &mut server.transport {
