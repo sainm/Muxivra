@@ -8,8 +8,8 @@ gateway:
   health_interval_secs: 60
   probe_stdio: false
   catalog_refresh_secs: 30
-  # Set to MUXIVRA_DATA_TOKEN and supply an independent environment token to enforce data auth.
-  data_token_env: null
+  # Supply an independent environment token (24+ characters).
+  data_token_env: MUXIVRA_DATA_TOKEN
 exposure:
   mode: search
   max_visible_tools: 32

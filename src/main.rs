@@ -35,6 +35,7 @@ async fn main() -> Result<()> {
     let app = management::router(Management::new(store.clone(), token));
     let shutdown = CancellationToken::new();
     let data_token: Option<Arc<str>> = match &snapshot.config.gateway.data_token_env {
+        _ if snapshot.config.gateway.transport == FrontTransport::Stdio => None,
         Some(name) => {
             let value = std::env::var(name).context("configured data token environment variable missing")?;
             ensure!(value.len() >= 24, "data token must contain at least 24 characters");

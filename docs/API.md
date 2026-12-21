@@ -93,10 +93,8 @@ omit URLs, arguments, and backend credentials. A bounded recent-event log is ava
 
 Writes validate and atomically replace YAML, check on-disk revision for external
 edits, and return a new revision. Make one write at a time. New sessions see the
-new registry/exposure. Existing sessions do not silently reconnect or gain new
-permissions. Removed, disabled, changed-connection, or revoked tools become
-unavailable to existing sessions on subsequent requests; in-flight calls are not
-rolled back. Reconnect the MCP client after changes to see additions. Availability observations are preserved for unchanged backends and reset for modified or restarted backends. HTTP/stdio deployment settings
+new registry/exposure. Existing sessions receive live allowlist and exposure changes for unchanged transports.
+Removed, disabled, changed-connection, or revoked tools become unavailable on subsequent requests; in-flight calls are not rolled back. Reconnect for added or replaced backend transports. Availability observations are preserved for unchanged backends and reset for modified or restarted backends. HTTP/stdio deployment settings
 are startup settings and cannot be changed through these endpoints.
 
 ## Operational endpoints (v0.2)
@@ -170,3 +168,46 @@ OAUTH_TOKEN_REJECTED, MCP_INITIALIZE_FAILED, MCP_DISCOVERY_TIMEOUT,
 MCP_TOOL_LIST_FAILED, MCP_DISCOVERY_FAILED, MCP_LIST_FAILED, MCP_SESSION_CLOSED,
 and MCP_CALL_TIMEOUT. A health check does not expose the underlying credential
 or upstream response body.
+
+## Live policy and session isolation
+
+HTTP defaults to a separate `MUXIVRA_DATA_TOKEN` (24+ characters). Existing
+unauthenticated loopback deployments must explicitly set both
+`data_token_env: null` and `allow_unauthenticated_local: true`.
+Stdio does not require a data-plane token.
+
+`GET /api/v1/sessions` returns gateway session IDs, optional restrictions,
+and last-observed upstream connection states. A session ID is also returned in
+`search_tools.structuredContent.gateway_session_id` and initialization instructions.
+Server health observations are independent from those connection states; a successful
+probe does not prove a stateful session is alive.
+
+`PUT /api/v1/sessions/{id}/policy` sets a runtime-only restriction (admin bearer
+required; no config revision because this is not a persisted config update):
+```json
+{"tools":["knowledge__search_documents"],"resources":[],"prompts":[]}
+```
+All three lists are allowlists; omitted resources/prompts deny access. This is an
+intersection with the global allowlist, not permission elevation. An empty policy
+denies everything. Use another policy to change stages. Restrictions are removed
+only when the session ends. Set the policy before dispatching work. Already
+dispatched operations cannot be undone. Global policy changes take effect for
+subsequent requests without dropping unchanged connections. Transport replacement,
+stop and restart revoke the old generation.
+
+Search mode lists only three gateway tools without starting backends. A search
+can use a previously probed catalog without opening a session connection; an
+uncached backend must be discovered. Tools are revalidated against the actual
+upstream catalog on first connection. Stateful backends remain manual-recovery
+by default; `reconnect_stateless: true` allows later calls to reconnect with
+exponential delay (2–64 seconds), never replaying a call.
+
+Tool results over 32 KiB in search/hybrid mode are retained as serialized JSON
+in the originating session (maximum 4 MiB per result, 8 MiB total, 8 results).
+Read using get_tool with {"result_id":1,"offset":0}, then follow next_offset
+until null. Chunks are UTF-8-safe byte slices; concatenate json_chunk and parse
+JSON. Revoked tools cannot retrieve retained results. Direct mode returns an
+explicit oversize error instead of truncating data. Individual tool definitions
+are limited to 64 KiB; direct/hybrid visible definitions have a 256 KiB total budget.
+
+Set MUXIVRA_AUDIT_PATH to enable optional sanitized JSONL events, rotating at 1 MiB with one previous file. The API recent-event ring is still runtime-only; inspect the files for prior runs. Persistence is best effort, not a durable compliance audit.

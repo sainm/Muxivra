@@ -172,7 +172,20 @@ def run(binary):
                     assert bad.get("isError") is True,bad
                     a.tool("get_tool",{"name":"remote__tool_001"},error=True)
                     a.tool("fixture__counter",{"value":1},error=True)
+                    # Per-session stage restriction must not leak to another session.
+                    sid=a.tool("search_tools",{"query":"counter"})["structuredContent"]["gateway_session_id"]
+                    bid=b.tool("search_tools",{"query":"counter"})["structuredContent"]["gateway_session_id"]
+                    assert sid != bid
+                    admin(f"/sessions/{sid}/policy","PUT",{"tools":["fixture__counter"]})
+                    a.tool("get_tool",{"name":"remote__counter"},error=True)
+                    assert counter(a,"fixture",1)==4
+                    assert counter(b,"remote",1)==2
+                    # Global policy update retains the allowed stateful connection.
                     rev=admin("/config")["revision"]
+                    changed=admin("/policy","PUT",{"exposure":{"mode":"search","max_visible_tools":32,"pinned_tools":[]},"server_tools":{"fixture":["counter"]}},rev)
+                    assert counter(a,"fixture",1)==5
+                    a.tool("get_tool",{"name":"fixture__tool_451"},error=True)
+                    rev=changed["revision"]
                     admin("/servers/fixture/lifecycle/restart","POST",revision=rev)
                     a.tool("get_tool",{"name":"fixture__counter"},error=True)
                     restarted=MCP(base+"/mcp")
@@ -201,6 +214,7 @@ def run(binary):
                     admin("/import/apply","POST",{"servers":imported["servers"]},applied["revision"],400)
                     policy=admin("/policy","PUT",{"exposure":{"mode":"search","max_visible_tools":3,"pinned_tools":[]},"server_tools":{"fixture":[],"sample":[]}},applied["revision"])
                     assert admin("/config")["revision"]==policy["revision"]
+                    admin("/import/apply","POST",{"servers":[{"name":"check-all","enabled":False,"connection":{"transport":"stdio","command":"never-run"}}]},policy["revision"],400)
                     failserver={"name":"broken","enabled":True,"connection":{"transport":"stdio","command":"muxivra-does-not-exist-xyz"}}
                     failed=admin("/servers/broken","PUT",failserver,policy["revision"])
                     assert admin("/servers/broken/check","POST")["server"]["status"]=="unavailable"

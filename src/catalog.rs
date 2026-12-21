@@ -14,6 +14,8 @@ pub struct Entry {
     pub backend: String,
     pub original: String,
     pub tool: Tool,
+    frequencies: Arc<HashMap<String,usize>>,
+    length: usize,
 }
 
 pub type Catalog = BTreeMap<String, Entry>;
@@ -43,7 +45,16 @@ pub fn add_tools(catalog: &mut Catalog, server: &ServerConfig, tools: Vec<Tool>)
         // The MVP serves tools only; don't advertise upstream app/resource metadata or icons.
         tool.meta = None;
         tool.icons = None;
-        local.insert(alias, Entry { backend: server.name.clone(), original, tool });
+        // Cap individual context contributions without corrupting JSON schemas.
+        if serde_json::to_vec(&tool)?.len() > 65536 { bail!("tool definition exceeds 64 KiB"); }
+        let mut terms = tokenize(&format!("{alias} {original} {}",server.name));
+        terms.extend(terms.clone());
+        terms.extend(tokenize(tool.description.as_deref().unwrap_or("")));
+        terms.extend(tokenize(&Value::Object((*tool.input_schema).clone()).to_string()));
+        let length = terms.len();
+        let mut frequencies = HashMap::new();
+        for term in terms { *frequencies.entry(term).or_default() += 1; }
+        local.insert(alias, Entry { backend: server.name.clone(), original, tool, frequencies: Arc::new(frequencies), length });
     }
     catalog.extend(local);
     Ok(())
@@ -54,8 +65,8 @@ pub fn meta_tools() -> Vec<Tool> {
     vec![
         Tool::new(SEARCH, "Search permitted backend tools by intent, name or description; use get_tool before calling a discovered tool.",
             schema(json!({"type":"object","properties":{"query":{"type":"string","minLength":1,"maxLength":1024},"server":{"type":"string"},"limit":{"type":"integer","minimum":1,"maximum":20}},"required":["query"],"additionalProperties":false}))),
-        Tool::new(GET, "Get the complete input and output schemas of a permitted tool identified by its returned public name.",
-            schema(json!({"type":"object","properties":{"name":{"type":"string"}},"required":["name"],"additionalProperties":false}))),
+        Tool::new(GET, "Get a permitted tool schema by name, or read a retained result by result_id and byte offset.",
+            schema(json!({"type":"object","properties":{"name":{"type":"string"},"result_id":{"type":"integer","minimum":1},"offset":{"type":"integer","minimum":0}},"oneOf":[{"required":["name"],"not":{"anyOf":[{"required":["result_id"]},{"required":["offset"]}]}},{"required":["result_id"],"not":{"required":["name"]}}],"additionalProperties":false}))),
         Tool::new(CALL, "Execute a permitted backend tool. Use get_tool to obtain its schema first. Arguments must match that schema.",
             schema(json!({"type":"object","properties":{"name":{"type":"string"},"arguments":{"type":"object"}},"required":["name","arguments"],"additionalProperties":false}))),
     ]
@@ -73,6 +84,7 @@ pub fn visible_tools(catalog: &Catalog, exposure: &ExposureConfig) -> Result<Vec
     if tools.len() > exposure.max_visible_tools {
         bail!("visible tool budget exceeded: {} > {}; choose search/hybrid or reduce the allowlist", tools.len(), exposure.max_visible_tools);
     }
+    if serde_json::to_vec(&tools)?.len() > 256 * 1024 { bail!("visible definition budget exceeds 256 KiB; use search mode"); }
     Ok(tools)
 }
 pub fn direct_allowed(name: &str, exposure: &ExposureConfig) -> bool {
@@ -126,14 +138,8 @@ pub fn search(catalog: &Catalog, query: &str, backend: Option<&str>, limit: usiz
     let mut df: HashMap<String, usize> = HashMap::new();
     for (name, entry) in catalog {
         if backend.is_some_and(|b| b != entry.backend) { continue; }
-        let mut terms = tokenize(&format!("{name} {} {}", entry.original, entry.backend));
-        terms.extend(terms.clone());
-        terms.extend(tokenize(entry.tool.description.as_deref().unwrap_or("")));
-        terms.extend(tokenize(&Value::Object((*entry.tool.input_schema).clone()).to_string()));
-        let mut freq = HashMap::<String, usize>::new();
-        for term in &terms { *freq.entry(term.clone()).or_default() += 1; }
-        for term in freq.keys() { *df.entry(term.clone()).or_default() += 1; }
-        documents.push((name, entry, freq, terms.len()));
+        for term in entry.frequencies.keys() { *df.entry(term.clone()).or_default() += 1; }
+        documents.push((name, entry, &entry.frequencies, entry.length));
     }
     let n = documents.len() as f64;
     let avg = if n > 0.0 { (documents.iter().map(|d| d.3).sum::<usize>() as f64 / n).max(1.0) } else { 1.0 };

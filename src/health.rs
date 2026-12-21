@@ -46,10 +46,14 @@ impl Health {
     /// Share unchanged backend observations across config revisions without leaking data from a revoked generation.
     pub fn reconfigured(&self, before: &Config, after: &Config, reset: Option<&str>) -> Self {
         Self { records: after.servers.iter().map(|server| {
-            let shared = if reset != Some(server.name.as_str()) && before.servers.iter().any(|s| s == server) {
+            let shared = if reset != Some(server.name.as_str()) && before.servers.iter().any(|s| s.same_connection(server)) {
                 self.records.get(&server.name).cloned()
             } else { None };
-            (server.name.clone(), shared.unwrap_or_else(|| Self::record(server)))
+            let record = shared.unwrap_or_else(|| Self::record(server));
+            { let mut r = record.lock().unwrap_or_else(|e| e.into_inner());
+                if r.status.total_tools.is_some() { r.status.permitted_tools = Some(r.tools.iter().filter(|t| server.permits(&t.name)).count()); }
+            }
+            (server.name.clone(), record)
         }).collect() }
     }
     fn lock(&self, name: &str) -> Option<std::sync::MutexGuard<'_, Record>> {
@@ -57,6 +61,10 @@ impl Health {
     }
     pub fn all(&self) -> Vec<ServerStatus> { self.records.keys().filter_map(|name| self.get(name)).collect() }
     pub fn get(&self, name: &str) -> Option<ServerStatus> { self.lock(name).map(|r| r.status.clone()) }
+    pub fn cached_tools(&self, name: &str) -> Option<Vec<Tool>> {
+        let r = self.lock(name)?;
+        if r.status.total_tools.is_some() { Some(r.tools.clone()) } else { None }
+    }
     /// Admin inventory includes denied tools, but never executes them; paginate in management.
     pub fn tools(&self, server: &ServerConfig, offset: usize, limit: usize) -> Option<Value> {
         let r = self.lock(&server.name)?;
@@ -72,7 +80,7 @@ impl Health {
     pub fn observed(&self, server: &ServerConfig, result: Option<(u64, Vec<Tool>)>, code: &'static str, source: &'static str) {
         let Some(mut record) = self.lock(&server.name) else { return };
         let Record { status: r, tools: cached } = &mut *record;
-        if !r.enabled || (r.status == Availability::Checking && source != "probe") { return; }
+        if !r.enabled || (source != "probe" && (r.status == Availability::Checking || r.source == Some("probe"))) { return; }
         r.checked_at_ms = Some(now_ms());
         r.source = Some(source);
         if let Some((latency_ms, tools)) = result {

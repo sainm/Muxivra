@@ -37,6 +37,8 @@ pub fn router(management: Management) -> Router {
         .route("/api/v1/servers/{name}/tools", get(tools))
         .route("/api/v1/servers/{name}/lifecycle/{action}", post(lifecycle))
         .route("/api/v1/events", get(events))
+        .route("/api/v1/sessions", get(sessions))
+        .route("/api/v1/sessions/{id}/policy", put(session_policy))
         .route("/api/v1/import/preview", post(import_preview))
         .route("/api/v1/import/apply", post(import_apply))
         .route("/api/v1/config/export/{format}", get(export_config))
@@ -75,7 +77,7 @@ fn error(status: StatusCode, code: &str, message: &str) -> Response {
 }
 fn change_response(result: Result<Snapshot,StoreError>) -> Response {
     match result {
-        Ok(snapshot) => Json(json!({"revision":snapshot.revision,"applies_to":"new_sessions","reconnect_required":true})).into_response(),
+        Ok(snapshot) => Json(json!({"revision":snapshot.revision,"applies_to":"live_policy_new_transport_sessions","reconnect_required":false})).into_response(),
         Err(StoreError::Conflict) => error(StatusCode::CONFLICT,"REVISION_CONFLICT","Reload configuration and retry after review"),
         Err(StoreError::Invalid(e)) => error(StatusCode::BAD_REQUEST,"INVALID_CONFIG",&e),
         Err(StoreError::Io) => error(StatusCode::INTERNAL_SERVER_ERROR,"CONFIG_WRITE_FAILED","Configuration was not changed"),
@@ -158,7 +160,7 @@ async fn check_all(State(state): State<Management>) -> Json<Value> {
 }
 async fn events(State(state): State<Management>, Query(page): Query<Page>) -> Json<Value> {
     Json(json!({"events":state.store.audit.recent(page.after.unwrap_or(0), page.limit.unwrap_or(100)),
-        "retention":1024,"persistent":false}))
+        "retention":1024,"persistent":state.store.audit.persistent()}))
 }
 async fn lifecycle(State(state): State<Management>, Path((name, action)): Path<(String,String)>, headers: HeaderMap) -> Response {
     let expected = match revision(&headers) { Ok(r) => r.to_owned(), Err(e) => return e };
@@ -255,4 +257,24 @@ async fn import_apply(State(state): State<Management>, headers: HeaderMap, Json(
         Ok(result) => change_response(result),
         Err(_) => error(StatusCode::INTERNAL_SERVER_ERROR,"CONFIG_WRITE_FAILED","Import worker failed"),
     }
+}
+
+async fn sessions(State(state): State<Management>) -> Json<Value> {
+    let snapshot = state.store.snapshot();
+    let mut sessions = state.store.sessions.all();
+    // Revocation is immediately visible even before a session makes another request.
+    for entry in &mut sessions {
+        for (name, status) in &mut entry.backends {
+            if !snapshot.config.servers.iter().any(|s| &s.name == name && s.enabled) { *status = "revoked"; }
+        }
+    }
+    Json(json!({"sessions":sessions}))
+}
+async fn session_policy(State(state): State<Management>, Path(id): Path<u64>, Json(policy): Json<crate::runtime::SessionPolicy>) -> Response {
+    if policy.tools.len() + policy.resources.len() + policy.prompts.len() > 5000 {
+        return error(StatusCode::BAD_REQUEST,"POLICY_TOO_LARGE","Limit session policy to 5000 entries");
+    }
+    if state.store.sessions.set(id, policy) {
+        Json(json!({"session_id":id,"applies_to":"next_request","reconnect_required":false})).into_response()
+    } else { error(StatusCode::NOT_FOUND,"SESSION_NOT_FOUND","Unknown or closed gateway session") }
 }

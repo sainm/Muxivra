@@ -14,6 +14,7 @@ pub struct ConfigStore {
     path: PathBuf,
     current: RwLock<Snapshot>,
     pub audit: Audit,
+    pub sessions: crate::runtime::Sessions,
 }
 fn revision(data: &[u8]) -> String {
     Sha256::digest(data).iter().map(|b| format!("{b:02x}")).collect()
@@ -26,12 +27,12 @@ impl ConfigStore {
         ensure!(std::fs::read(&path)? == bytes, "config changed while reading; retry");
         let generations = config.servers.iter().map(|s| (s.name.clone(), Generation::default())).collect();
         let snapshot = Snapshot { generations, health: Arc::new(Health::new(&config)), config: Arc::new(config), revision: revision(&bytes) };
-        Ok(Self { path, current: RwLock::new(snapshot), audit: Audit::default() })
+        Ok(Self { path, current: RwLock::new(snapshot), audit: Audit::default(), sessions: Default::default() })
     }
     pub fn snapshot(&self) -> Snapshot {
         self.current.read().unwrap_or_else(|e| e.into_inner()).clone()
     }
-    /// Compare-and-swap update, persisted before publication. Old sessions retain old snapshots.
+    /// Compare-and-swap update, persisted before publication. Transport changes revoke old generations; policy changes are live.
     pub fn change(&self, expected: &str, edit: impl FnOnce(&mut Config) -> Result<()>) -> Result<Snapshot, StoreError> {
         let mut state = self.current.write().unwrap_or_else(|e| e.into_inner());
         if state.revision != expected { return Err(StoreError::Conflict); }
@@ -44,13 +45,13 @@ impl ConfigStore {
         if bytes == disk { return Ok(state.clone()); }
         atomic_write(&self.path, &bytes).map_err(|_| StoreError::Io)?;
         let generations = config.servers.iter().map(|server| {
-            let same = state.config.servers.iter().any(|s| s == server);
+            let same = state.config.servers.iter().any(|s| s.same_connection(server));
             let generation = if same { state.generations.get(&server.name).cloned().unwrap_or_default() } else { Generation::default() };
             (server.name.clone(), generation)
         }).collect();
         for (name, old) in &state.generations {
-            let unchanged = config.servers.iter().find(|s| &s.name == name).is_some_and(|s| state.config.servers.iter().any(|o| o == s));
-            if !unchanged { old.0.cancel(); }
+            let unchanged = config.servers.iter().find(|s| &s.name == name).is_some_and(|s| state.config.servers.iter().any(|o| o.same_connection(s)));
+            if !unchanged { old.0.cancel(); self.sessions.revoke_backend(name); }
         }
         self.audit.record("config_changed", None, "ok");
         let health = Arc::new(state.health.reconfigured(&state.config,&config,None));
@@ -71,7 +72,7 @@ impl ConfigStore {
         if !state.config.servers.iter().any(|s| s.name == name && s.enabled) {
             return Err(StoreError::Invalid("enable the server before restarting".into()));
         }
-        if let Some(old) = state.generations.insert(name.into(), Generation::default()) { old.0.cancel(); }
+        if let Some(old) = state.generations.insert(name.into(), Generation::default()) { old.0.cancel(); self.sessions.revoke_backend(name); }
         state.health = Arc::new(state.health.reconfigured(&state.config,&state.config,Some(name)));
         self.audit.record("restart", Some(name), "ok");
         Ok(state.clone())
@@ -161,7 +162,14 @@ mod tests {
         assert_ne!(before.revision,after.revision);
         assert!(before.config.servers.is_empty());
         assert_eq!(Config::load(&path).unwrap().servers.len(),1);
-        assert!(matches!(store.put_server(&before.revision,server),Err(StoreError::Conflict)));
+        assert!(matches!(store.put_server(&before.revision,server.clone()),Err(StoreError::Conflict)));
+        let old = after.generations["local"].0.clone();
+        let mut changed = server.clone();
+        changed.allowed_tools.push("write".into());
+        let policy = store.put_server(&after.revision,changed).unwrap();
+        assert!(!old.is_cancelled());
+        store.set_enabled(&policy.revision,"local",false).unwrap();
+        assert!(old.is_cancelled());
         let _ = std::fs::remove_file(path);
     }
 }

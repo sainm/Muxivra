@@ -44,6 +44,16 @@ pub fn preview(request: ImportRequest) -> Result<Value> {
         if let Some(command) = connection.get("command").and_then(Value::as_str) {
             if command.contains("${") { warnings.push(json!({"name":name,"message":"Resolve client-specific workspace variables before enabling"})); }
         }
+        // Never copy obvious secrets from argument flags, inline URLs or assignments.
+        let suspicious = connection.get("args").and_then(Value::as_array).is_some_and(|args| args.iter().any(|a| a.as_str().is_some_and(|v| {
+            let lower = v.to_ascii_lowercase();
+            ["token","secret","password","api-key","api_key","apikey","authorization","credential"].iter().any(|key| lower.contains(key))
+                || url::Url::parse(v).is_ok_and(|u| u.query().is_some() || !u.username().is_empty() || u.password().is_some())
+        }))) || connection.get("url").and_then(Value::as_str).is_some_and(|v| url::Url::parse(v).is_ok_and(|u| u.query().is_some()));
+        if suspicious {
+            skipped.push(json!({"name":name,"reason":"possible credential in arguments or URL; register manually with environment references"}));
+            continue;
+        }
         if let Some(args) = connection.get("args").and_then(Value::as_array) {
             if args.iter().any(|a| a.as_str().is_some_and(|v| v.contains("${"))) {
                 warnings.push(json!({"name":name,"message":"Resolve client-specific argument variables before enabling"}));

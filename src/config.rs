@@ -30,11 +30,12 @@ pub struct GatewayConfig {
     pub probe_stdio: bool,
     pub catalog_refresh_secs: u64,
     pub data_token_env: Option<String>,
+    pub allow_unauthenticated_local: bool,
 }
 impl Default for GatewayConfig {
     fn default() -> Self {
         Self { transport: FrontTransport::Http, listen: "127.0.0.1:8080".parse().expect("constant address"),
-            management_token_env: "MUXIVRA_ADMIN_TOKEN".into(), connect_timeout_secs: 15, call_timeout_secs: 90, health_interval_secs: 60, probe_stdio: false, catalog_refresh_secs: 30, data_token_env: None }
+            management_token_env: "MUXIVRA_ADMIN_TOKEN".into(), connect_timeout_secs: 15, call_timeout_secs: 90, health_interval_secs: 60, probe_stdio: false, catalog_refresh_secs: 30, data_token_env: Some("MUXIVRA_DATA_TOKEN".into()), allow_unauthenticated_local: false }
     }
 }
 #[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
@@ -68,6 +69,9 @@ pub struct ServerConfig {
     pub allowed_resources: Vec<String>,
     #[serde(default)]
     pub allowed_prompts: Vec<String>,
+    /// Opt in only when losing upstream session state is safe.
+    #[serde(default)]
+    pub reconnect_stateless: bool,
     #[serde(rename = "connection")]
     pub transport: BackendTransport,
 }
@@ -104,6 +108,12 @@ impl BackendTransport {
     }
 }
 impl ServerConfig {
+    pub fn same_connection(&self, other: &Self) -> bool {
+        self.name == other.name && self.enabled == other.enabled && self.transport == other.transport
+    }
+    pub fn has_permissions(&self) -> bool {
+        self.enabled && (self.allow_all_tools || !self.allowed_tools.is_empty() || !self.allowed_resources.is_empty() || !self.allowed_prompts.is_empty())
+    }
     pub fn permits(&self, original_name: &str) -> bool {
         self.enabled && (self.allow_all_tools || self.allowed_tools.iter().any(|n| n == original_name))
     }
@@ -127,6 +137,7 @@ impl Config {
         ensure!(!self.gateway.management_token_env.trim().is_empty(), "management_token_env must not be empty");
         ensure!(self.gateway.health_interval_secs == 0 || (5..=3600).contains(&self.gateway.health_interval_secs), "health interval must be zero or 5..=3600 seconds");
         ensure!((1..=3600).contains(&self.gateway.catalog_refresh_secs), "catalog refresh interval must be 1..=3600 seconds");
+        ensure!(self.gateway.transport != FrontTransport::Http || self.gateway.data_token_env.is_some() || self.gateway.allow_unauthenticated_local, "HTTP requires a data token or explicit allow_unauthenticated_local");
         if let Some(env) = &self.gateway.data_token_env { ensure!(!env.trim().is_empty(), "empty data token environment name"); }
         ensure!((1..=120).contains(&self.gateway.connect_timeout_secs), "connect timeout must be 1..=120 seconds");
         ensure!((1..=1800).contains(&self.gateway.call_timeout_secs), "call timeout must be 1..=1800 seconds");
@@ -152,6 +163,7 @@ impl Config {
             ensure!(!n.is_empty() && n.len() <= 24 && !n.contains("__")
                 && n.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-'),
                 "invalid server name (use 1..24 ASCII letters, digits, hyphens or underscores without double underscore)");
+            ensure!(n != "check-all", "server name check-all is reserved");
             ensure!(names.insert(n), "duplicate server: {n}");
             ensure!(!server.allow_all_tools || server.allowed_tools.is_empty(), "choose explicit allowed_tools or allow_all_tools for {n}");
             match &server.transport {
