@@ -47,9 +47,11 @@ impl Gateway {
     async fn initialize_backends(&self, session: &mut Session) {
         if session.initialized { return; }
         let cfg = &self.snapshot.config;
-        let mut discovered = stream::iter(cfg.servers.iter().filter(|s| s.enabled).cloned())
-            .map(|server| async move {
-                let result = backend::discover(&server, cfg.connect_timeout()).await;
+        let servers: Vec<ServerConfig> = cfg.servers.iter().filter(|s| s.enabled).cloned().collect();
+        let connect_timeout = cfg.connect_timeout();
+        let mut discovered = stream::iter(servers)
+            .map(move |server| async move {
+                let result = backend::discover(&server, connect_timeout).await;
                 (server, result)
             }).buffer_unordered(4);
         while let Some((server, result)) = discovered.next().await {
