@@ -14,6 +14,7 @@ import secrets
 BASE_DIR=Path(__file__).resolve().parent
 TOKEN=secrets.token_hex(32)
 DATA_TOKEN=secrets.token_hex(32)
+UPSTREAM_TOKEN=secrets.token_hex(32)
 
 def free_port():
     with socket.socket() as sock:
@@ -89,7 +90,7 @@ def run(binary):
     port, remote_port=free_port(),free_port()
     base=f"http://127.0.0.1:{port}"
     fixture=[sys.executable,str(BASE_DIR/"mock_mcp.py")]
-    remote=subprocess.Popen(fixture+["--http",str(remote_port)])
+    remote=subprocess.Popen(fixture+["--http",str(remote_port)],env=dict(os.environ,FIXTURE_HTTP_TOKEN=UPSTREAM_TOKEN))
     proc=None
     try:
         for _ in range(100):
@@ -103,10 +104,10 @@ def run(binary):
                 "gateway":{"listen":f"127.0.0.1:{port}","connect_timeout_secs":10,"health_interval_secs":0,"data_token_env":"MUXIVRA_DATA_TOKEN"},
                 "servers":[
                     {"name":"fixture","allow_all_tools":True,"allowed_resources":["memory://manual"],"allowed_prompts":["hello"],"connection":{"transport":"stdio","command":fixture[0],"args":fixture[1:]}},
-                    {"name":"remote","allowed_tools":["counter"],"connection":{"transport":"http","url":f"http://127.0.0.1:{remote_port}/mcp"}}
+                    {"name":"remote","allowed_tools":["counter"],"connection":{"transport":"http","url":f"http://127.0.0.1:{remote_port}/mcp","bearer_token_env":"FIXTURE_HTTP_TOKEN"}}
                 ]
             }),encoding="utf-8")
-            env=dict(os.environ,MUXIVRA_ADMIN_TOKEN=TOKEN,MUXIVRA_DATA_TOKEN=DATA_TOKEN)
+            env=dict(os.environ,MUXIVRA_ADMIN_TOKEN=TOKEN,MUXIVRA_DATA_TOKEN=DATA_TOKEN,FIXTURE_HTTP_TOKEN=UPSTREAM_TOKEN)
             logfile=Path(work)/"gateway.log"
             with logfile.open("w+") as log:
                 proc=subprocess.Popen([binary,"--config",str(path)],env=env,stdout=log,stderr=log)
@@ -160,6 +161,13 @@ def run(binary):
                     assert counter(b,"fixture",1)==1
                     assert counter(a,"remote",4)==4
                     assert counter(b,"remote",1)==1
+                    assert counter(b,"fixture",9)==10
+                    # Upstream list_changed notification marks the catalog dirty immediately.
+                    for _ in range(10):
+                        time.sleep(.15)
+                        found=b.tool("search_tools",{"query":"fixture__dynamic_tool","limit":1})
+                        if found["structuredContent"]["tools"] and found["structuredContent"]["tools"][0]["name"]=="fixture__dynamic_tool": break
+                    else: raise AssertionError("upstream tool change was not discovered")
                     bad=a.tool("call_tool",{"name":"fixture__counter","arguments":{"value":"oops"}})
                     assert bad.get("isError") is True,bad
                     a.tool("get_tool",{"name":"remote__tool_001"},error=True)
@@ -186,8 +194,19 @@ def run(binary):
                     a.tool("call_tool",{"name":"fixture__counter","arguments":{"value":1}},error=True)
                     newer=MCP(base+"/mcp")
                     assert len(newer.call("tools/list")["tools"])==3
-                    admin("/servers/remote","DELETE",revision=update["revision"])
+                    deleted=admin("/servers/remote","DELETE",revision=update["revision"])
                     assert len(admin("/servers")["servers"])==1
+                    applied=admin("/import/apply","POST",{"servers":imported["servers"]},deleted["revision"])
+                    assert admin("/servers/sample")["server"]["status"]=="disabled"
+                    admin("/import/apply","POST",{"servers":imported["servers"]},applied["revision"],400)
+                    policy=admin("/policy","PUT",{"exposure":{"mode":"search","max_visible_tools":3,"pinned_tools":[]},"server_tools":{"fixture":[],"sample":[]}},applied["revision"])
+                    assert admin("/config")["revision"]==policy["revision"]
+                    failserver={"name":"broken","enabled":True,"connection":{"transport":"stdio","command":"muxivra-does-not-exist-xyz"}}
+                    failed=admin("/servers/broken","PUT",failserver,policy["revision"])
+                    assert admin("/servers/broken/check","POST")["server"]["status"]=="unavailable"
+                    fixed={"name":"broken","enabled":True,"allowed_tools":["counter"],"connection":{"transport":"stdio","command":fixture[0],"args":fixture[1:]}}
+                    admin("/servers/broken","PUT",fixed,failed["revision"])
+                    assert admin("/servers/broken/check","POST")["server"]["status"]=="available"
                     print("PASS: management auth/config, data auth, health, tool inventory, migration, lifecycle, resources/prompts, 501 tools, stdio/HTTP, independent sessions, schema/policy, hybrid and revocation")
                 finally:
                     proc.terminate()

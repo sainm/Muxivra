@@ -29,8 +29,15 @@ jobs:
           key: ${{ runner.os }}-cargo-${{ hashFiles('Cargo.toml') }}-${{ github.run_id }}
           restore-keys: |
             ${{ runner.os }}-cargo-${{ hashFiles('Cargo.toml') }}-
+      - name: Resolve Cargo lock
+        run: cargo generate-lockfile
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'Linux'
+        with:
+          name: cargo-lockfile
+          path: Cargo.lock
       - name: Unit tests
-        run: cargo test --all-targets
+        run: cargo test --locked --all-targets
       - uses: actions/cache/save@v4
         if: always()
         continue-on-error: true
@@ -41,7 +48,7 @@ jobs:
             target/debug
           key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
       - name: Debug build
-        run: cargo build
+        run: cargo build --locked
       - name: MCP and management integration (Linux)
         if: runner.os == 'Linux'
         run: python3 tests/smoke.py target/debug/muxivra
@@ -49,7 +56,7 @@ jobs:
         if: runner.os == 'Windows'
         run: python tests/smoke.py target/debug/muxivra.exe
       - name: Release build
-        run: cargo build --release
+        run: cargo build --locked --release
       - name: Package Linux
         if: runner.os == 'Linux'
         run: python3 tests/package.py target/release/muxivra linux-x64
@@ -68,6 +75,11 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
+      - name: Install Japanese fonts for prototype screenshots
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq fonts-noto-cjk
+          fc-cache -f
       - name: Install browser test harness
         run: npm install --no-save --no-package-lock playwright@1.57.0
       - name: Run Hisha screen prototype tests

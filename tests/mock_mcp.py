@@ -1,5 +1,6 @@
 """Deterministic, local-only MCP fixture; no external packages or network services."""
 import argparse
+import os
 import json
 import sys
 import threading
@@ -24,6 +25,7 @@ def handle(req, state):
     elif method == "tools/list":
         start = int(params.get("cursor", "0"))
         all_tools = tools()
+        if state.get("dynamic"): all_tools.append({"name":"dynamic_tool","description":"Newly discovered tool","inputSchema":{"type":"object"}})
         result = {"tools": all_tools[start:start+100]}
         if start + 100 < len(all_tools):
             result["nextCursor"] = str(start + 100)
@@ -31,6 +33,7 @@ def handle(req, state):
         name = params["name"]
         if name == "counter":
             state["count"] += params.get("arguments", {})["value"]
+            if params.get("arguments", {})["value"] == 9: state["dynamic"] = True; state["notify"] = True
             result = {"content": [{"type":"text","text":str(state["count"])}], "structuredContent":{"count":state["count"]},"isError":False}
         else:
             result = {"content": [{"type":"text","text":name}], "isError":False}
@@ -55,6 +58,8 @@ def stdio():
         response = handle(req, state)
         if response is not None:
             print(json.dumps(response),flush=True)
+        if state.pop("notify",False):
+            print(json.dumps({"jsonrpc":"2.0","method":"notifications/tools/list_changed"}),flush=True)
 
 class Handler(BaseHTTPRequestHandler):
     states = {}
@@ -74,7 +79,11 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Length","0")
         self.end_headers()
         if data: self.wfile.write(data)
+    def authenticated(self):
+        token=os.environ.get("FIXTURE_HTTP_TOKEN")
+        return not token or self.headers.get("Authorization")=="Bearer "+token
     def do_POST(self):
+        if not self.authenticated(): return self.reply(401)
         if self.path != "/mcp":
             return self.reply(404)
         req = json.loads(self.rfile.read(int(self.headers.get("Content-Length","0"))))
@@ -88,6 +97,7 @@ class Handler(BaseHTTPRequestHandler):
             result = handle(req,self.states[session])
         self.reply(200 if result is not None else 202,result,session)
     def do_DELETE(self):
+        if not self.authenticated(): return self.reply(401)
         with self.lock:
             self.states.pop(self.headers.get("Mcp-Session-Id"),None)
         self.reply(200)

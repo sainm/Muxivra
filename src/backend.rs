@@ -12,6 +12,16 @@ use tokio::{process::Command, time::timeout};
 
 use crate::config::{BackendTransport, ServerConfig};
 
+#[derive(Debug)]
+struct Diagnostic(&'static str);
+impl std::fmt::Display for Diagnostic {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str(self.0) }
+}
+impl std::error::Error for Diagnostic {}
+pub fn error_code(e: &anyhow::Error) -> &'static str {
+    e.downcast_ref::<Diagnostic>().map(|d| d.0).unwrap_or("MCP_DISCOVERY_FAILED")
+}
+
 pub type BackendClient = RunningService<RoleClient, Upstream>;
 #[derive(Clone)]
 pub struct Upstream {
@@ -53,22 +63,22 @@ async fn connect(server: &ServerConfig, ct: CancellationToken, downstream: Optio
                 if let Some(value) = std::env::var_os(name) { cmd.env(name, value); }
             }
             cmd.envs(env);
-            let transport = TokioChildProcess::new(cmd).context("spawn stdio server")?;
-            Ok(handler.serve_with_ct(transport, ct).await.context("MCP initialization")?)
+            let transport = TokioChildProcess::new(cmd).context(Diagnostic("STDIO_SPAWN_FAILED"))?;
+            Ok(handler.serve_with_ct(transport, ct).await.context(Diagnostic("MCP_INITIALIZE_FAILED"))?)
         }
         BackendTransport::Http { url, bearer_token_env, oauth } => {
             let http = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build()?;
             let token = if let Some(token_env) = bearer_token_env {
-                Some(std::env::var(token_env).context("backend token environment variable is not set")?)
+                Some(std::env::var(token_env).context(Diagnostic("TOKEN_ENV_MISSING"))?)
             } else if let Some(oauth) = oauth {
-                let client_id = std::env::var(&oauth.client_id_env).context("OAuth client ID not set")?;
-                let secret = std::env::var(&oauth.client_secret_env).context("OAuth client secret not set")?;
+                let client_id = std::env::var(&oauth.client_id_env).context(Diagnostic("OAUTH_CLIENT_ID_MISSING"))?;
+                let secret = std::env::var(&oauth.client_secret_env).context(Diagnostic("OAUTH_CLIENT_SECRET_MISSING"))?;
                 let mut form = vec![("grant_type", "client_credentials")];
                 if let Some(v) = &oauth.scope { form.push(("scope", v.as_str())); }
                 if let Some(v) = &oauth.resource { form.push(("resource", v.as_str())); }
                 let body = { let mut encoder = url::form_urlencoded::Serializer::new(String::new()); encoder.extend_pairs(form); encoder.finish() };
                 let response = http.post(&oauth.token_url).basic_auth(client_id, Some(secret))
-                    .header("content-type", "application/x-www-form-urlencoded").body(body).send().await?.error_for_status()?;
+                    .header("content-type", "application/x-www-form-urlencoded").body(body).send().await.context(Diagnostic("OAUTH_TOKEN_REQUEST_FAILED"))?.error_for_status().context(Diagnostic("OAUTH_TOKEN_REJECTED"))?;
                 let data: serde_json::Value = serde_json::from_slice(&response.bytes().await?)?;
                 anyhow::ensure!(data.get("token_type").and_then(|v| v.as_str()).is_some_and(|v| v.eq_ignore_ascii_case("bearer")), "OAuth endpoint did not return a bearer token");
                 Some(data.get("access_token").and_then(|v| v.as_str()).context("OAuth response missing access_token")?.to_owned())
@@ -79,7 +89,7 @@ async fn connect(server: &ServerConfig, ct: CancellationToken, downstream: Optio
                 config = config.auth_header(token);
             }
             let transport = StreamableHttpClientTransport::with_client(http, config);
-            Ok(handler.serve_with_ct(transport, ct).await.context("MCP initialization")?)
+            Ok(handler.serve_with_ct(transport, ct).await.context(Diagnostic("MCP_INITIALIZE_FAILED"))?)
         }
     }
 }
@@ -95,13 +105,20 @@ pub async fn discover(server: &ServerConfig, limit: Duration, generation: &Cance
     let guard = ct.clone().drop_guard();
     let start = Instant::now();
     let result = tokio::select! {
-        _ = ct.cancelled() => Err(anyhow!("backend stopped")),
+        _ = ct.cancelled() => Err(anyhow!(Diagnostic("MCP_STOPPED"))),
         result = timeout(limit, async {
         let client = connect(server, ct.clone(), downstream).await?;
-        let tools = client.list_all_tools().await.context("MCP tools/list")?;
+        let tools = list_tools(&client).await?;
         Ok(Discovered { client, tools, elapsed_ms: start.elapsed().as_millis() as u64 })
-        }) => result.map_err(|_| anyhow!("MCP handshake or tools/list timed out"))?,
+        }) => result.map_err(|_| anyhow!(Diagnostic("MCP_DISCOVERY_TIMEOUT")))?,
     };
     if result.is_ok() { guard.disarm(); }
     result
+}
+
+pub async fn list_tools(client: &BackendClient) -> Result<Vec<Tool>> {
+    if client.peer_info().is_some_and(|info| info.capabilities.tools.is_none()) { return Ok(vec![]); }
+    let tools = client.list_all_tools().await.context(Diagnostic("MCP_TOOL_LIST_FAILED"))?;
+    anyhow::ensure!(tools.len() <= 5000, "backend tool inventory exceeds the 5000-tool safety cap");
+    Ok(tools)
 }

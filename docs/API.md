@@ -80,7 +80,7 @@ Illustrative response (not measured values):
 ```
 
 States: disabled (configured off), unchecked (no result yet), checking (probe in
-progress), available (MCP initialization and tools/list succeeded), unavailable
+progress), available (MCP initialization and tools/list (when advertised) succeeded), unavailable
 (connect/discovery/timeout/closed-session observation). A tool returning a
 business failure is not proof the MCP server is down. An available status is
 last-observed, not guaranteed current. Zero permitted tools is valid and shown
@@ -96,8 +96,7 @@ edits, and return a new revision. Make one write at a time. New sessions see the
 new registry/exposure. Existing sessions do not silently reconnect or gain new
 permissions. Removed, disabled, changed-connection, or revoked tools become
 unavailable to existing sessions on subsequent requests; in-flight calls are not
-rolled back. Reconnect the MCP client after changes to see additions. Availability
-observations reset when the configuration changes. HTTP/stdio deployment settings
+rolled back. Reconnect the MCP client after changes to see additions. Availability observations are preserved for unchanged backends and reset for modified or restarted backends. HTTP/stdio deployment settings
 are startup settings and cannot be changed through these endpoints.
 
 ## Operational endpoints (v0.2)
@@ -110,6 +109,7 @@ are startup settings and cannot be changed through these endpoints.
 | POST | /api/v1/servers/{name}/lifecycle/restart | Rotate runtime generation, cancel old connections, probe |
 | GET | /api/v1/events?after=0&limit=100 | Bounded in-memory sanitized event history |
 | POST | /api/v1/import/preview | Convert VS Code/Claude JSON or Codex TOML to disabled registrations |
+| POST | /api/v1/import/apply | Atomically register reviewed disabled entries; If-Match required |
 | GET | /api/v1/config/export/{format} | Generate a single gateway registration for vscode, claude, codex |
 | PUT | /api/v1/policy | Atomic exposure + server tool allowlists |
 Lifecycle and policy writes require If-Match. Restart does not change the YAML
@@ -145,8 +145,7 @@ authorization mechanism.
 ```json
 {"format":"vscode","content":"{"servers":{"sample":{"type":"stdio","command":"sample-mcp"}}}"}
 ```
-Returns `servers`, `warnings`, `skipped`, and `preview_only`. Review each
-entry before PUT registration, set explicit allowed tools, then enable it.
+Returns `servers`, `warnings`, `skipped`, and `preview_only`. Review entries before POST /api/v1/import/apply with body {"servers":[...]} (or PUT each server), set explicit allowed tools, then enable it. Apply rejects duplicate IDs and enabled/permitted entries.
 Deprecated SSE entries are skipped; arbitrary headers and inline env values
 are intentionally omitted. Client-specific placeholders require manual review.
 Codex export contains TOML in content; other export formats are JSON.
@@ -164,3 +163,10 @@ Requires HTTPS. Credentials come from environment; each fresh connection uses
 a client_credentials grant, with optional scope/resource. Authorization-code
 login, dynamic client registration and live token refresh are not in this version;
 use externally acquired bearer tokens when a server requires user authorization.
+
+Stable health error codes can include STDIO_SPAWN_FAILED, TOKEN_ENV_MISSING,
+OAUTH_CLIENT_ID_MISSING, OAUTH_CLIENT_SECRET_MISSING, OAUTH_TOKEN_REQUEST_FAILED,
+OAUTH_TOKEN_REJECTED, MCP_INITIALIZE_FAILED, MCP_DISCOVERY_TIMEOUT,
+MCP_TOOL_LIST_FAILED, MCP_DISCOVERY_FAILED, MCP_LIST_FAILED, MCP_SESSION_CLOSED,
+and MCP_CALL_TIMEOUT. A health check does not expose the underlying credential
+or upstream response body.

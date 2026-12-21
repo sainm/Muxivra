@@ -38,6 +38,7 @@ pub fn router(management: Management) -> Router {
         .route("/api/v1/servers/{name}/lifecycle/{action}", post(lifecycle))
         .route("/api/v1/events", get(events))
         .route("/api/v1/import/preview", post(import_preview))
+        .route("/api/v1/import/apply", post(import_apply))
         .route("/api/v1/config/export/{format}", get(export_config))
         .route("/api/v1/policy", put(put_policy))
         .route("/api/v1/exposure", put(put_exposure))
@@ -243,4 +244,15 @@ pub async fn data_guard(State(token): State<Option<Arc<str>>>, req: Request, nex
         }
     }
     next.run(req).await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ImportApply { servers: Vec<ServerConfig> }
+async fn import_apply(State(state): State<Management>, headers: HeaderMap, Json(request): Json<ImportApply>) -> Response {
+    let expected = match revision(&headers) { Ok(r) => r.to_owned(), Err(e) => return e };
+    match tokio::task::spawn_blocking(move || state.store.import_servers(&expected, request.servers)).await {
+        Ok(result) => change_response(result),
+        Err(_) => error(StatusCode::INTERNAL_SERVER_ERROR,"CONFIG_WRITE_FAILED","Import worker failed"),
+    }
 }

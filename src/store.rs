@@ -53,7 +53,8 @@ impl ConfigStore {
             if !unchanged { old.0.cancel(); }
         }
         self.audit.record("config_changed", None, "ok");
-        *state = Snapshot { generations, health: Arc::new(Health::new(&config)), config: Arc::new(config), revision: revision(&bytes) };
+        let health = Arc::new(state.health.reconfigured(&state.config,&config,None));
+        *state = Snapshot { generations, health, config: Arc::new(config), revision: revision(&bytes) };
         Ok(state.clone())
     }
     pub fn set_enabled(&self, revision: &str, name: &str, enabled: bool) -> Result<Snapshot, StoreError> {
@@ -71,12 +72,28 @@ impl ConfigStore {
             return Err(StoreError::Invalid("enable the server before restarting".into()));
         }
         if let Some(old) = state.generations.insert(name.into(), Generation::default()) { old.0.cancel(); }
-        state.health = Arc::new(Health::new(&state.config));
+        state.health = Arc::new(state.health.reconfigured(&state.config,&state.config,Some(name)));
         self.audit.record("restart", Some(name), "ok");
         Ok(state.clone())
     }
     pub fn stop_all(&self) {
         for generation in self.snapshot().generations.values() { generation.0.cancel(); }
+    }
+    pub fn import_servers(&self, revision: &str, mut servers: Vec<ServerConfig>) -> Result<Snapshot, StoreError> {
+        for server in &mut servers {
+            if let crate::config::BackendTransport::Stdio { cwd: Some(cwd), .. } = &mut server.transport {
+                if cwd.is_relative() { *cwd = self.path.parent().unwrap_or_else(|| Path::new(".")).join(&*cwd); }
+            }
+        }
+        self.change(revision, |config| {
+            for server in servers {
+                ensure!(!server.enabled && !server.allow_all_tools && server.allowed_tools.is_empty()
+                    && server.allowed_resources.is_empty() && server.allowed_prompts.is_empty(), "imported entries must be disabled and unpermitted");
+                ensure!(!config.servers.iter().any(|s| s.name == server.name), "import name already registered");
+                config.servers.push(server);
+            }
+            Ok(())
+        })
     }
     pub fn put_server(&self, revision: &str, mut server: ServerConfig) -> Result<Snapshot, StoreError> {
         if let crate::config::BackendTransport::Stdio { cwd: Some(cwd), .. } = &mut server.transport {

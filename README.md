@@ -61,7 +61,7 @@ servers through the protected management API or edit the YAML before launch.
 - Configuration conversion: import preview and client export
 - Optional MCP data-plane bearer token, independent of administration
 
-Read [Management API](docs/API.md) for authentication and revision-based updates.
+Read [Management API](docs/API.md) and [OpenAPI contract](docs/openapi.yaml) for authentication and revision-based updates.
 
 ## Hisha integration prototype
 

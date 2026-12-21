@@ -46,7 +46,15 @@ impl Gateway {
     }
 
     fn prune_revoked(&self, session: &mut Session) {
-        session.clients.retain(|name, client| self.active(name) && !client.is_closed());
+        session.clients.retain(|name, client| {
+            if self.active(name) && client.is_closed() {
+                if let Some(server) = self.snapshot.config.servers.iter().find(|s| &s.name == name) {
+                    self.snapshot.health.observed(server, None, "MCP_SESSION_CLOSED", "session");
+                    self.store.audit.record("backend_closed", Some(name), "unavailable");
+                }
+            }
+            self.active(name) && !client.is_closed()
+        });
         session.catalog.retain(|_, entry| self.permitted_now(entry) && session.clients.contains_key(&entry.backend));
     }
 
@@ -76,8 +84,8 @@ impl Gateway {
                         tracing::warn!(backend = %server.name, "backend catalog rejected");
                     }
                 }
-                Err(_) => {
-                    self.snapshot.health.observed(&server, None, "MCP_DISCOVERY_FAILED", "session");
+                Err(e) => {
+                    self.snapshot.health.observed(&server, None, backend::error_code(&e), "session");
                     tracing::warn!(backend = %server.name, "MCP discovery failed");
                 }
             }
@@ -96,7 +104,7 @@ impl Gateway {
         for server in &cfg.servers {
             let Some(client) = session.clients.get(&server.name) else { continue; };
             let start = Instant::now();
-            match timeout(cfg.connect_timeout(), client.list_all_tools()).await {
+            match timeout(cfg.connect_timeout(), backend::list_tools(client)).await {
                 Ok(Ok(tools)) => {
                     if catalog::add_tools(&mut next, server, tools.clone()).is_ok() {
                         self.snapshot.health.observed(server, Some((start.elapsed().as_millis() as u64, tools)), "", "session");

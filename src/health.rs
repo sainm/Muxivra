@@ -27,7 +27,7 @@ pub struct ServerStatus {
 
 #[derive(Debug)]
 pub struct Health {
-    records: Mutex<BTreeMap<String, Record>>,
+    records: BTreeMap<String, Arc<Mutex<Record>>>,
 }
 #[derive(Debug)]
 struct Record { status: ServerStatus, tools: Vec<Tool> }
@@ -35,22 +35,31 @@ fn now_ms() -> u64 { SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_defa
 
 impl Health {
     pub fn new(config: &Config) -> Self {
-        Self { records: Mutex::new(config.servers.iter().map(|server| (
-            server.name.clone(), Record { status: ServerStatus { name: server.name.clone(), transport: server.transport.label(),
+        Self { records: config.servers.iter().map(|server| (server.name.clone(), Self::record(server))).collect() }
+    }
+    fn record(server: &ServerConfig) -> Arc<Mutex<Record>> {
+        Arc::new(Mutex::new(Record { status: ServerStatus { name: server.name.clone(), transport: server.transport.label(),
                 enabled: server.enabled, status: if server.enabled { Availability::Unchecked } else { Availability::Disabled },
                 checked_at_ms: None, latency_ms: None, total_tools: None, permitted_tools: None,
-                source: None, error_code: None }, tools: vec![] }
-        )).collect()) }
+                source: None, error_code: None }, tools: vec![] }))
     }
-    fn lock(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, Record>> {
-        self.records.lock().unwrap_or_else(|poison| poison.into_inner())
+    /// Share unchanged backend observations across config revisions without leaking data from a revoked generation.
+    pub fn reconfigured(&self, before: &Config, after: &Config, reset: Option<&str>) -> Self {
+        Self { records: after.servers.iter().map(|server| {
+            let shared = if reset != Some(server.name.as_str()) && before.servers.iter().any(|s| s == server) {
+                self.records.get(&server.name).cloned()
+            } else { None };
+            (server.name.clone(), shared.unwrap_or_else(|| Self::record(server)))
+        }).collect() }
     }
-    pub fn all(&self) -> Vec<ServerStatus> { self.lock().values().map(|r| r.status.clone()).collect() }
-    pub fn get(&self, name: &str) -> Option<ServerStatus> { self.lock().get(name).map(|r| r.status.clone()) }
+    fn lock(&self, name: &str) -> Option<std::sync::MutexGuard<'_, Record>> {
+        Some(self.records.get(name)?.lock().unwrap_or_else(|e| e.into_inner()))
+    }
+    pub fn all(&self) -> Vec<ServerStatus> { self.records.keys().filter_map(|name| self.get(name)).collect() }
+    pub fn get(&self, name: &str) -> Option<ServerStatus> { self.lock(name).map(|r| r.status.clone()) }
     /// Admin inventory includes denied tools, but never executes them; paginate in management.
     pub fn tools(&self, server: &ServerConfig, offset: usize, limit: usize) -> Option<Value> {
-        let records = self.lock();
-        let r = records.get(&server.name)?;
+        let r = self.lock(&server.name)?;
         let total = r.tools.len();
         let items: Vec<_> = r.tools.iter().skip(offset).take(limit.clamp(1,100)).map(|t| json!({
             "name":t.name,"alias":catalog::public_alias(&server.name,&t.name),"description":t.description,
@@ -61,9 +70,8 @@ impl Health {
             "tools":items}))
     }
     pub fn observed(&self, server: &ServerConfig, result: Option<(u64, Vec<Tool>)>, code: &'static str, source: &'static str) {
-        let mut records = self.lock();
-        let Some(record) = records.get_mut(&server.name) else { return };
-        let r = &mut record.status;
+        let Some(mut record) = self.lock(&server.name) else { return };
+        let Record { status: r, tools: cached } = &mut *record;
         if !r.enabled || (r.status == Availability::Checking && source != "probe") { return; }
         r.checked_at_ms = Some(now_ms());
         r.source = Some(source);
@@ -73,20 +81,20 @@ impl Health {
             r.total_tools = Some(tools.len());
             r.permitted_tools = Some(tools.iter().filter(|t| server.permits(&t.name)).count());
             r.error_code = None;
-            record.tools = tools;
+            *cached = tools;
         } else {
             r.status = Availability::Unavailable;
             r.latency_ms = None;
             r.total_tools = None;
             r.permitted_tools = None;
             r.error_code = Some(code);
-            record.tools.clear();
+            cached.clear();
         }
     }
     pub async fn probe(&self, server: &ServerConfig, config: &Config, ct: &CancellationToken) -> Option<ServerStatus> {
         {
-            let mut records = self.lock();
-            let record = &mut records.get_mut(&server.name)?.status;
+            let mut entry = self.lock(&server.name)?;
+            let record = &mut entry.status;
             if !server.enabled || record.status == Availability::Checking || ct.is_cancelled() { return Some(record.clone()); }
             record.status = Availability::Checking;
             record.error_code = None;
@@ -98,7 +106,7 @@ impl Health {
                 let _ = timeout(config.connect_timeout(), discovered.client.cancel()).await;
                 self.observed(server, Some((elapsed, discovered.tools)), "", "probe");
             }
-            Err(_) => self.observed(server, None, "MCP_DISCOVERY_FAILED", "probe"),
+            Err(e) => self.observed(server, None, backend::error_code(&e), "probe"),
         }
         guard.done = true;
         self.get(&server.name)
@@ -108,7 +116,7 @@ struct ProbeGuard<'a> { health: &'a Health, name: String, done: bool }
 impl Drop for ProbeGuard<'_> {
     fn drop(&mut self) {
         if self.done { return; }
-        if let Some(r) = self.health.lock().get_mut(&self.name) {
+        if let Some(mut r) = self.health.lock(&self.name) {
             if r.status.status == Availability::Checking {
                 r.status.status = Availability::Unchecked;
                 r.status.error_code = Some("CHECK_CANCELLED");
@@ -152,5 +160,23 @@ pub async fn poll(store: Arc<ConfigStore>, shutdown: CancellationToken) {
             _ = shutdown.cancelled() => break,
             _ = check_all(store.clone(), store.snapshot(), true) => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn unchanged_records_share_observations_but_restarts_isolate() {
+        let cfg: Config = serde_yaml::from_str("servers:\n  - name: test\n    connection:\n      transport: stdio\n      command: test").unwrap();
+        let h = Health::new(&cfg);
+        h.observed(&cfg.servers[0], Some((4, vec![])), "", "session");
+        let unchanged = h.reconfigured(&cfg, &cfg, None);
+        let restarted = h.reconfigured(&cfg, &cfg, Some("test"));
+        assert_eq!(unchanged.get("test").unwrap().status, Availability::Available);
+        assert_eq!(restarted.get("test").unwrap().status, Availability::Unchecked);
+        h.observed(&cfg.servers[0], None, "FAILED", "session");
+        assert_eq!(unchanged.get("test").unwrap().status, Availability::Unavailable);
+        assert_eq!(restarted.get("test").unwrap().status, Availability::Unchecked);
     }
 }

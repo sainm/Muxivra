@@ -1,0 +1,628 @@
+openapi: 3.1.0
+info:
+  title: Muxivra Management API
+  version: 0.2.0
+  description: Loopback-only administration. Obtain a revision from GET /api/v1/config.
+    Configuration and lifecycle writes require quoted If-Match. HTTP MCP uses /mcp
+    separately.
+servers:
+- url: http://127.0.0.1:8080
+security:
+- AdminBearer: []
+paths:
+  /healthz:
+    get:
+      summary: Gateway process liveness
+      operationId: get_healthz
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema: &id001
+                type: object
+                additionalProperties: true
+      security: []
+  /api/v1/config:
+    get:
+      summary: Read configuration and revision
+      operationId: get_api_v1_config
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  revision: &id002
+                    type: string
+                  config: *id001
+                additionalProperties: false
+                required:
+                - revision
+                - config
+        default:
+          description: Management error (401,403,404,409,428,422,503,500 as applicable)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /api/v1/servers:
+    get:
+      summary: Registered server availability
+      operationId: get_api_v1_servers
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Statuses'
+        default:
+          description: Management error (401,403,404,409,428,422,503,500 as applicable)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /api/v1/servers/{name}:
+    get:
+      summary: Registered server status
+      operationId: get_api_v1_servers_name
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StatusResponse'
+        default:
+          description: Management error (401,403,404,409,428,422,503,500 as applicable)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      parameters:
+      - $ref: '#/components/parameters/Name'
+    put:
+      summary: Register or replace
+      operationId: put_api_v1_servers_name
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Mutation'
+        default:
+          description: Management error (401,403,404,409,428,422,503,500 as applicable)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Server'
+      parameters:
+      - $ref: '#/components/parameters/Name'
+      - $ref: '#/components/parameters/Revision'
+    delete:
+      summary: Remove a registration
+      operationId: delete_api_v1_servers_name
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Mutation'
+        default:
+          description: Management error (401,403,404,409,428,422,503,500 as applicable)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      parameters:
+      - $ref: '#/components/parameters/Name'
+      - $ref: '#/components/parameters/Revision'
+  /api/v1/servers/{name}/check:
+    post:
+      summary: Isolated protocol health probe
+      operationId: post_api_v1_servers_name_check
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StatusResponse'
+        default:
+          description: Management error (401,403,404,409,428,422,503,500 as applicable)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      parameters:
+      - $ref: '#/components/parameters/Name'
+  /api/v1/servers/check-all:
+    post:
+      summary: Bulk health check
+      operationId: post_api_v1_servers_check_all
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Statuses'
+        default:
+          description: Management error (401,403,404,409,428,422,503,500 as applicable)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+  /api/v1/servers/{name}/tools:
+    get:
+      summary: Paginated last-observed tool schemas
+      operationId: get_api_v1_servers_name_tools
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema: *id001
+        default:
+          description: Management error (401,403,404,409,428,422,503,500 as applicable)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      parameters:
+      - $ref: '#/components/parameters/Name'
+      - $ref: '#/components/parameters/Offset'
+      - $ref: '#/components/parameters/Limit'
+  /api/v1/servers/{name}/lifecycle/{action}:
+    post:
+      summary: Enable, disable or rotate backend session generation
+      operationId: post_api_v1_servers_name_lifecycle_action
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Mutation'
+        default:
+          description: Management error (401,403,404,409,428,422,503,500 as applicable)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      parameters:
+      - $ref: '#/components/parameters/Name'
+      - name: action
+        in: path
+        required: true
+        schema:
+          enum:
+          - start
+          - stop
+          - restart
+      - $ref: '#/components/parameters/Revision'
+  /api/v1/exposure:
+    put:
+      summary: Update exposure mode and budget
+      operationId: put_api_v1_exposure
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Mutation'
+        default:
+          description: Management error (401,403,404,409,428,422,503,500 as applicable)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Exposure'
+      parameters:
+      - $ref: '#/components/parameters/Revision'
+  /api/v1/policy:
+    put:
+      summary: Atomically apply exposure and allowlists
+      operationId: put_api_v1_policy
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Mutation'
+        default:
+          description: Management error (401,403,404,409,428,422,503,500 as applicable)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Policy'
+      parameters:
+      - $ref: '#/components/parameters/Revision'
+  /api/v1/events:
+    get:
+      summary: Recent sanitized runtime events
+      operationId: get_api_v1_events
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema: *id001
+        default:
+          description: Management error (401,403,404,409,428,422,503,500 as applicable)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      parameters:
+      - $ref: '#/components/parameters/After'
+      - $ref: '#/components/parameters/Limit'
+  /api/v1/import/preview:
+    post:
+      summary: Preview disabled registrations
+      operationId: post_api_v1_import_preview
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema: *id001
+        default:
+          description: Management error (401,403,404,409,428,422,503,500 as applicable)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ImportPreview'
+  /api/v1/import/apply:
+    post:
+      summary: Atomically register reviewed disabled servers
+      operationId: post_api_v1_import_apply
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Mutation'
+        default:
+          description: Management error (401,403,404,409,428,422,503,500 as applicable)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ImportApply'
+      parameters:
+      - $ref: '#/components/parameters/Revision'
+  /api/v1/config/export/{format}:
+    get:
+      summary: Single gateway client registration
+      operationId: get_api_v1_config_export_format
+      responses:
+        '200':
+          description: Success
+          content:
+            application/json:
+              schema: *id001
+        default:
+          description: Management error (401,403,404,409,428,422,503,500 as applicable)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+      parameters:
+      - name: format
+        in: path
+        required: true
+        schema:
+          enum:
+          - vscode
+          - claude
+          - codex
+components:
+  securitySchemes:
+    AdminBearer:
+      type: http
+      scheme: bearer
+  parameters:
+    Name:
+      name: name
+      in: path
+      required: true
+      schema:
+        type: string
+    Revision:
+      name: If-Match
+      in: header
+      required: true
+      schema:
+        type: string
+        pattern: ^"[0-9a-f]{64}"$
+    Offset:
+      name: offset
+      in: query
+      schema:
+        type: integer
+        minimum: 0
+        default: 0
+    Limit:
+      name: limit
+      in: query
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 200
+        default: 100
+    After:
+      name: after
+      in: query
+      schema:
+        type: integer
+        minimum: 0
+        default: 0
+  schemas:
+    Exposure:
+      type: object
+      properties:
+        mode:
+          type: string
+          enum:
+          - direct
+          - search
+          - hybrid
+        max_visible_tools:
+          type: integer
+          minimum: 1
+          maximum: 128
+        pinned_tools:
+          type: array
+          items: *id002
+      additionalProperties: false
+      required:
+      - mode
+      - max_visible_tools
+      - pinned_tools
+    Stdio:
+      type: object
+      properties:
+        transport:
+          const: stdio
+        command: *id002
+        args:
+          type: array
+          items: *id002
+        cwd:
+          type:
+          - string
+          - 'null'
+        env:
+          type: object
+          additionalProperties: *id002
+        inherit_env:
+          type: array
+          items: *id002
+      additionalProperties: false
+      required:
+      - transport
+      - command
+    OAuth:
+      type: object
+      properties:
+        token_url: *id002
+        client_id_env: *id002
+        client_secret_env: *id002
+        scope:
+          type:
+          - string
+          - 'null'
+        resource:
+          type:
+          - string
+          - 'null'
+      additionalProperties: false
+      required:
+      - token_url
+      - client_id_env
+      - client_secret_env
+    Http:
+      type: object
+      properties:
+        transport:
+          const: http
+        url: *id002
+        bearer_token_env:
+          type:
+          - string
+          - 'null'
+        oauth:
+          anyOf:
+          - $ref: '#/components/schemas/OAuth'
+          - type: 'null'
+      additionalProperties: false
+      required:
+      - transport
+      - url
+    Server:
+      type: object
+      properties:
+        name: *id002
+        enabled: &id003
+          type: boolean
+        allow_all_tools: *id003
+        allowed_tools:
+          type: array
+          items: *id002
+        allowed_resources:
+          type: array
+          items: *id002
+        allowed_prompts:
+          type: array
+          items: *id002
+        connection:
+          oneOf:
+          - $ref: '#/components/schemas/Stdio'
+          - $ref: '#/components/schemas/Http'
+      additionalProperties: false
+      required:
+      - name
+      - connection
+    Status:
+      type: object
+      properties:
+        name: *id002
+        enabled: *id003
+        transport:
+          enum:
+          - stdio
+          - http
+        status:
+          enum:
+          - disabled
+          - unchecked
+          - checking
+          - available
+          - unavailable
+        checked_at_ms: &id004
+          type:
+          - integer
+          - 'null'
+        latency_ms: *id004
+        total_tools: *id004
+        permitted_tools: *id004
+        source:
+          type:
+          - string
+          - 'null'
+        error_code:
+          type:
+          - string
+          - 'null'
+      additionalProperties: false
+      required:
+      - name
+      - enabled
+      - transport
+      - status
+    StatusResponse:
+      type: object
+      properties:
+        revision: *id002
+        server:
+          $ref: '#/components/schemas/Status'
+      additionalProperties: true
+      required:
+      - revision
+      - server
+    Statuses:
+      type: object
+      properties:
+        revision: *id002
+        servers:
+          type: array
+          items:
+            $ref: '#/components/schemas/Status'
+      additionalProperties: false
+      required:
+      - revision
+      - servers
+    Mutation:
+      type: object
+      properties:
+        revision: *id002
+        applies_to: *id002
+        reconnect_required: *id003
+        server:
+          anyOf:
+          - $ref: '#/components/schemas/Status'
+          - type: 'null'
+      additionalProperties: false
+      required:
+      - revision
+      - applies_to
+      - reconnect_required
+    Policy:
+      type: object
+      properties:
+        exposure:
+          $ref: '#/components/schemas/Exposure'
+        server_tools:
+          type: object
+          additionalProperties:
+            type: array
+            items: *id002
+      additionalProperties: false
+      required:
+      - exposure
+      - server_tools
+    ImportPreview:
+      type: object
+      properties:
+        format:
+          enum:
+          - vscode
+          - claude
+          - codex
+        content: *id002
+      additionalProperties: false
+      required:
+      - format
+      - content
+    ImportApply:
+      type: object
+      properties:
+        servers:
+          type: array
+          items:
+            $ref: '#/components/schemas/Server'
+      additionalProperties: false
+      required:
+      - servers
+    Error:
+      type: object
+      properties:
+        error:
+          type: object
+          properties:
+            code: *id002
+            message: *id002
+          additionalProperties: false
+          required:
+          - code
+          - message
+      additionalProperties: false
+      required:
+      - error
