@@ -1,0 +1,409 @@
+<!doctype html><html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Hisha · ワークスペース</title><style>
+*{box-sizing:border-box}body{margin:0;background:#f7f8fb;color:#253040;font:14px/1.55 system-ui,"Noto Sans CJK JP","Yu Gothic UI",sans-serif}button,input,select{font:inherit}button{cursor:pointer;border:1px solid #c8ced8;background:white;border-radius:5px;padding:6px 12px;color:#303c51}button:hover{border-color:#5167ae}button:focus-visible,input:focus,select:focus{outline:2px solid #5776ca}button.primary{background:#384f9a;color:white;border-color:#384f9a}header{height:38px;background:#171d28;color:#c2c9d8;text-align:center;padding:7px;font-size:13px}aside{position:fixed;top:38px;bottom:0;width:215px;background:#232b38;color:white;padding:22px 12px}strong.brand{font-size:23px;display:block;margin:0 10px 34px}.tile{display:inline-block;background:#bc5633;color:white;clip-path:polygon(50% 0,89% 15%,100% 100%,0 100%,11% 15%);font:20px serif;padding:7px 6px 3px;margin-right:9px}nav button{display:block;text-align:left;background:none;border:0;color:#dae0ed;width:100%;padding:11px;margin:3px 0}nav button.active{background:#404e72;color:white;box-shadow:inset 3px 0 #a3b6ff}aside small{position:absolute;bottom:18px;left:22px;color:#c4cdde}main{margin-left:215px;padding:32px clamp(18px,4vw,68px);max-width:1360px}.context{color:#637084;font-size:12px}h1{font-size:28px;letter-spacing:.02em;margin:7px 0 22px}.bar,.sectionhead,.check{display:flex;align-items:center;justify-content:space-between;gap:12px}.card,details{background:white;border:1px solid #dce1e9;border-radius:8px;margin:0 0 14px;padding:17px 20px}.sectionhead{border-bottom:1px solid #e5e8ed;padding-bottom:10px;margin-bottom:12px}h2{font-size:16px;margin:0}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px}.grid+.grid{margin-top:10px}label{display:block;color:#4c596c;font-size:12px;font-weight:600}input,select{width:100%;margin:4px 0 0;padding:7px 9px;border:1px solid #bdc7d5;border-radius:4px;color:#203047;background:white}summary{cursor:pointer;font-weight:600}details[open] summary{margin-bottom:12px}.status{font-size:13px;color:#405c87;min-height:0}.status:not(:empty){margin-top:10px}.check{border-bottom:1px solid #e5e8ed;padding:12px 0}.check span{flex:1}.check button{font-size:12px}.sample{color:#736143;font-size:12px}pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#eef2f7;border-radius:5px;padding:12px}select{min-width:100px}section[hidden],div[hidden]{display:none}@media(max-width:760px){aside{position:static;width:auto;padding:8px 10px}.brand,aside small{display:none!important}nav{display:flex}nav button{width:auto;padding:6px;font-size:12px}main{margin:0;padding:18px}.check{flex-wrap:wrap}.bar{align-items:baseline}h1{font-size:22px}}
+
+:root{--ink:#252a35;--hot:#bd482a;--line:#d9d9d2}
+body{background:#f4f3ee;color:var(--ink)}header{background:#1c2029;color:#c6c7c9}
+#rail{position:fixed;left:0;top:38px;bottom:0;width:52px;background:#1c2029;z-index:5;border-right:1px solid #383a40;padding:12px 0}
+#emblem{width:100%;height:50px;background:none;border:none;border-radius:0;color:#e7e4dc;display:grid;place-items:center}
+#emblem[aria-expanded=true]{color:#ff966f;border-left:3px solid #ff966f;background:#343139}
+#emblem svg{width:29px}
+aside{display:none;left:52px;width:225px;background:#292d36;padding:24px 10px}
+body.side-open aside{display:block}main{margin-left:52px}body.side-open main{margin-left:277px}
+strong.brand{display:flex!important;align-items:center;gap:8px;font-size:28px;letter-spacing:-1.5px;margin:0 6px 28px}.mark{display:grid;place-items:center;background:#ff916c;color:#22252b;width:39px;height:39px;border-radius:9px}.mark svg{width:27px}nav button.active{background:#393b45;box-shadow:inset 2px 0 #ff916c;color:#ffb69d}
+.card,details{border-color:var(--line);border-radius:4px;background:#fffefa}.card .sectionhead{border-color:var(--line)}button.primary{background:var(--hot);border-color:var(--hot)}h1{letter-spacing:-.055em;font-size:clamp(24px,3vw,38px)}.bar{border-bottom:2px solid var(--ink);margin-bottom:20px}.bar h1{margin-bottom:14px}.sectionhead h2{display:flex;align-items:center;gap:9px}.sectionhead h2:before{content:'';width:5px;height:14px;display:block;background:#b34c31;transform:skew(-10deg)}button{border-radius:4px}
+body.host header,body.host aside,body.host #rail{display:none!important}body.host main{margin-left:0}
+@media(max-width:760px){aside{position:fixed;top:38px;bottom:0;z-index:4;padding-top:20px}nav{display:block}nav button{display:block;width:100%;text-align:left}body.side-open main{margin-left:52px}}
+.profileRow{display:flex;flex-wrap:wrap;justify-content:space-between;gap:8px}.profileRow button[aria-pressed=true]{background:#353943;color:white}#profileHint,#saveState{color:#585f6c;font-size:12px}#profileHint{margin-bottom:0}#previewBox pre{white-space:pre-wrap}#picker[hidden]{display:none}input:disabled,select:disabled{color:#505765;background:#f1f1ed;opacity:1}button:disabled{opacity:.55;cursor:default}#profileMessage{display:block;color:#874223} .fieldReset{border:0;color:#944422;background:transparent;font-size:11px;padding:3px 0}.fieldReset[hidden],button[hidden]{display:none} /* Muxivra section, scoped to the existing Hisha workbench. */
+#mcpPanel{--ink:#252a35;--hot:#bd482a;--line:#d9d9d2;--card:#fffefa;--muted:#62656e;color:var(--ink);min-width:0}
+#mcpPanel *{box-sizing:border-box}
+#mcpPanel h2,#mcpPanel h3,#mcpPanel p{margin:0}
+#mcpPanel .muted,#mcpPanel small{color:var(--muted)}
+#mcpPanel small{font-size:12px}
+#mcpPanel .mono,#mcpPanel pre{font-family:"Cascadia Code",Consolas,monospace;font-size:12px}
+#mcpPanel .hidden{display:none!important}
+#mcpPanel button{border:1px solid #c8c9c5;background:white;color:#303c51;border-radius:4px;padding:6px 11px;font-weight:500;cursor:pointer;white-space:nowrap}
+#mcpPanel button:hover{border-color:#bd482a;color:#9a391f}
+#mcpPanel button.primary{background:#bd482a;border-color:#bd482a;color:white}
+#mcpPanel button.primary:hover{background:#a53b23}
+#mcpPanel button.danger{color:#a63d30}
+#mcpPanel button:disabled{opacity:.55;cursor:default}
+#mcpPanel input,#mcpPanel select,#mcpPanel textarea{font:inherit;width:100%;margin:0;padding:7px 9px;border:1px solid #c8c9c5;border-radius:4px;color:#253040;background:#fff}
+#mcpPanel textarea{resize:vertical;min-height:80px}
+#mcpPanel input:focus-visible,#mcpPanel select:focus-visible,#mcpPanel button:focus-visible,#mcpPanel textarea:focus-visible{outline:2px solid #bd482a;outline-offset:1px}
+#mcpPanel input[type=checkbox]{width:16px;height:16px;accent-color:#bd482a;margin:0;flex-shrink:0}
+#mcpPanel .mcp-context{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:0 0 14px;padding:3px 0;font-size:12px;color:#62656e}
+#mcpPanel .mcp-demo{color:#875033;background:#f0e7d9;padding:3px 7px;border-radius:3px}
+#mcpPanel .mcp-tabs{display:flex;gap:5px;border-bottom:1px solid var(--line);overflow-x:auto;margin:0 0 18px}
+#mcpPanel .mcp-tabs button{border:0;border-radius:0;padding:9px 13px;color:#545761;background:transparent;font-weight:600;flex-shrink:0}
+#mcpPanel .mcp-tabs button.active{border-bottom:3px solid var(--hot);color:#a43c25;background:#f8eee7}
+#mcpPanel .heading{display:flex;justify-content:space-between;align-items:flex-start;gap:12px;margin-bottom:13px}
+#mcpPanel .heading h2{font-size:18px;line-height:1.45}
+#mcpPanel .heading p{font-size:12px;color:var(--muted);margin-top:4px}
+#mcpPanel .actions{display:flex;gap:7px;flex-wrap:wrap;align-items:center}
+#mcpPanel .metrics{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));background:#fffefa;border:1px solid var(--line);border-radius:4px;margin:0 0 14px;overflow:hidden}
+#mcpPanel .metric{padding:12px 15px;border-right:1px solid var(--line)}
+#mcpPanel .metric:last-child{border-right:0}
+#mcpPanel .metric .value{font-size:24px;font-weight:680;letter-spacing:-.04em;margin:2px 0;line-height:1.4}
+#mcpPanel .metric .value small{font-size:13px;font-weight:500}
+#mcpPanel .metric .desc{color:#777268;font-size:11px}
+#mcpPanel .split{display:grid;grid-template-columns:minmax(0,1fr) minmax(250px,285px);gap:14px;align-items:start}
+#mcpPanel .panel{background:var(--card);border:1px solid var(--line);border-radius:4px;min-width:0;overflow:hidden}
+#mcpPanel .panel-title{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:13px 16px 10px;border-bottom:1px solid var(--line)}
+#mcpPanel .panel-title h3{font-size:15px;display:flex;gap:8px;align-items:center}
+#mcpPanel .panel-title h3:before{content:'';width:5px;height:14px;display:block;background:#b34c31;transform:skew(-10deg);flex-shrink:0}
+#mcpPanel .panel-body{padding:14px 16px}
+#mcpPanel .toolbar{padding:10px 13px;display:flex;align-items:center;gap:8px;border-bottom:1px solid var(--line)}
+#mcpPanel .toolbar input{flex:1;min-width:100px}
+#mcpPanel .toolbar select{width:140px;flex-shrink:0;min-width:0}
+#mcpPanel .table-wrap{overflow:auto}
+#mcpPanel table{border-collapse:collapse;width:100%;text-align:left;font-size:12px}
+#mcpPanel th{background:#f2f1ec;color:#65666b;font-weight:600;padding:9px 11px;white-space:nowrap}
+#mcpPanel td{padding:10px 11px;border-top:1px solid #e1e0d9;vertical-align:middle}
+#mcpPanel .data{cursor:pointer}
+#mcpPanel .data:hover{background:#f9f3e9}
+#mcpPanel .selected{background:#f7e8df}
+#mcpPanel .selected td:first-child{box-shadow:inset 3px 0 var(--hot)}
+#mcpPanel .server-name{font-size:13px;font-weight:650;display:block;white-space:nowrap}
+#mcpPanel .server-meta{display:block;color:#77756e;font-size:11px;max-width:180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#mcpPanel .status{display:inline-flex;align-items:center;gap:6px;font-size:12px;white-space:nowrap;color:#5a6069;margin:0}
+#mcpPanel .status.available{color:#286d58}
+#mcpPanel .status.unavailable{color:#ae392e}
+#mcpPanel .status.checking,#mcpPanel .status.unchecked{color:#956216}
+#mcpPanel .dot{width:7px;height:7px;border-radius:100%;background:#93979d;display:inline-block;flex:0 0 auto}
+#mcpPanel .dot.available{background:#438a68}
+#mcpPanel .dot.unavailable{background:#c44b3d}
+#mcpPanel .dot.unchecked,#mcpPanel .dot.checking{background:#cd8b36}
+#mcpPanel .tag,#mcpPanel .chip{border-radius:4px;border:1px solid #d6d8d5;background:#f6f5ef;color:#535a60;font-size:11px;padding:2px 6px;white-space:nowrap}
+#mcpPanel .detail-title{display:flex;align-items:center;gap:8px}
+#mcpPanel .server-icon{width:32px;height:32px;display:grid;place-items:center;background:#f5e6db;border:1px solid #e3c5b5;border-radius:4px;color:#9e3d24;font-family:monospace;font-weight:700}
+#mcpPanel .detail-title h3:before{display:none}
+#mcpPanel .keyval{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.45fr);gap:9px;margin:14px 0}
+#mcpPanel .keyval dt{color:var(--muted);font-size:12px}
+#mcpPanel .keyval dd{margin:0;text-align:right;overflow-wrap:anywhere;min-width:0}
+#mcpPanel .detail-actions{display:grid;grid-template-columns:1fr 1fr;gap:7px}
+#mcpPanel .detail-actions .full{grid-column:span 2}
+#mcpPanel .sectionline{border-top:1px solid var(--line);margin:14px 0}
+#mcpPanel .note{padding:10px;border:1px solid #dbd7cd;background:#f5f3ec;color:#635b49;font-size:12px;border-radius:4px;white-space:normal}
+#mcpPanel .errnote{border-color:#e2c0b5;background:#fbece7;color:#98402e}
+#mcpPanel .empty{padding:30px;text-align:center;color:var(--muted)}
+#mcpPanel .footer{padding:10px 13px;border-top:1px solid var(--line);color:var(--muted);font-size:11px;display:flex;align-items:center;justify-content:space-between;gap:9px;flex-wrap:wrap}
+#mcpPanel .chips{display:flex;gap:5px;flex-wrap:wrap}
+#mcpPanel .chip{white-space:normal;overflow-wrap:anywhere}
+#mcpPanel .tool-item{display:grid;grid-template-columns:20px minmax(0,1fr) 95px 70px;gap:10px;align-items:center;padding:11px 14px;border-bottom:1px solid #e4e3db}
+#mcpPanel .tool-item:last-child{border-bottom:0}
+#mcpPanel .tool-name{font-weight:600;overflow-wrap:anywhere}
+#mcpPanel .tool-desc{color:#686c70;font-size:12px;margin-top:2px}
+#mcpPanel .phase-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:9px;margin-bottom:14px}
+#mcpPanel button.phase{text-align:left;padding:12px 11px;background:var(--card);border:1px solid var(--line);white-space:normal}
+#mcpPanel .phase h3{font-size:13px}
+#mcpPanel .phase small{display:block;margin-top:4px}
+#mcpPanel .phase.active{background:#faeee6;border-color:#bd482a;color:#9a391f;box-shadow:inset 0 -2px #bd482a}
+#mcpPanel .policy-row{display:grid;grid-template-columns:1fr 1fr;gap:13px;margin-bottom:14px}
+#mcpPanel .fields{display:grid;gap:13px}
+#mcpPanel .field label{font-size:12px;color:#4c596c;margin-bottom:5px;font-weight:600}
+#mcpPanel .field small{display:block;margin-top:5px}
+#mcpPanel .checkgroup{display:flex;align-items:center;gap:7px}
+#mcpPanel .progress{height:8px;background:#e6e1d8;border-radius:3px;overflow:hidden;margin:10px 0}
+#mcpPanel .progress div{height:100%;background:#bd482a}
+#mcpPanel .logtype{color:#8e432c}
+#mcpPanel .toast{position:fixed;z-index:12;bottom:20px;right:20px;max-width:340px;background:#292d36;border-radius:4px;color:#fff;padding:11px 15px;box-shadow:0 2px 12px #0002}
+#mcpPanel .modal-backdrop{position:fixed;inset:0;z-index:11;background:#22252b66;display:grid;place-items:center;padding:14px}
+#mcpPanel .dialog{width:min(600px,100%);max-height:90vh;overflow:auto;background:var(--card);border:1px solid #aaa9a1;border-radius:4px;box-shadow:0 16px 40px #0003}
+#mcpPanel .dialogheader,#mcpPanel .dialogfooter{padding:15px 18px;display:flex;align-items:center;justify-content:space-between;gap:10px;border-bottom:1px solid var(--line)}
+#mcpPanel .dialogfooter{border-top:1px solid var(--line);border-bottom:0;justify-content:flex-end}
+#mcpPanel .dialogbody{padding:16px 18px}
+#mcpPanel .two{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+#mcpPanel .json{white-space:pre-wrap;overflow-wrap:anywhere;background:#f0f1ec;color:#333943;border:1px solid #deded7;padding:12px;max-height:420px;overflow:auto;border-radius:4px}
+#mcpPanel .mcp-key-summary{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:12px}
+@media(max-width:1250px){#mcpPanel .split{grid-template-columns:1fr}#mcpPanel .detail{max-width:none}#mcpPanel .server-meta{max-width:240px}}
+@media(max-width:760px){#mcpPanel .heading{flex-direction:column}#mcpPanel .metrics{grid-template-columns:1fr 1fr}#mcpPanel .metric:nth-child(2){border-right:0}#mcpPanel .metric:nth-child(-n+2){border-bottom:1px solid var(--line)}#mcpPanel .phase-grid{grid-template-columns:1fr 1fr}#mcpPanel .policy-row,#mcpPanel .two{grid-template-columns:1fr}#mcpPanel .tool-item{grid-template-columns:20px 1fr 65px}#mcpPanel .tool-item .tag{display:none}#mcpPanel .toolbar select{width:118px}#mcpPanel .mcp-tabs button{padding:8px 10px}#mcpPanel .actions{width:100%}#mcpPanel button{font-size:12px}}
+
+</style><header>cis-web　／　Hisha</header><div id="rail"><button id="emblem" aria-label="Hisha サイドバーを開閉" title="Hisha" aria-controls="sidebar" aria-expanded="false"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linejoin="round" stroke-linecap="round"><path d="m12 2 7 3.4 2.5 15.2H2.5L5 5.4Z"/><path d="m6.8 14.3 9.8-6.2-3 6.5 3.5-.4M8 16.9l3.4-2"/></svg></button></div><aside id="sidebar"><strong class="brand"><b class="mark"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linejoin="round" stroke-linecap="round"><path d="m12 2 7 3.4 2.5 15.2H2.5L5 5.4Z"/><path d="m6.8 14.3 9.8-6.2-3 6.5 3.5-.4M8 16.9l3.4-2"/></svg></b> Hisha</strong><nav></nav><small>◇　cis-web</small></aside><main><div class="context">ワークスペース　/　cis-web　 ·　操作デモ</div><div class="bar"><h1></h1><button id="action" class="primary"></button></div><div id="profileTools" class="card">
+<div class="sectionhead"><h2>設定の管理</h2><span id="saveState" role="status"></span></div>
+<div class="profileRow"><div><button id="resetAll">すべて標準値に戻す</button> <button hidden id="legacy">旧カスタム設定を読み込む</button></div><div><button id="importFile">インポート</button> <button id="exportFile">エクスポート</button></div></div>
+<p id="profileHint"></p><div id="previewBox" hidden><h3>インポート内容の確認</h3><p>編集中の設定値と比較しています。取り込んだ後に保存すると確定します。</p><pre id="compare"></pre><button id="applyImport" class="primary">編集内容に反映</button> <button id="cancelImport">キャンセル</button></div><span id="profileMessage" role="status"></span><input type="file" accept=".json,application/json" hidden id="picker"></div><section id="settings"></section><section id="gateway-settings" class="card"><div class="sectionhead"><h2>MCP Gateway · Muxivra</h2><button id="open-mcp-settings">MCP 管理を開く</button></div><div class="grid"><label>Gateway エンドポイント<input readonly value="http://127.0.0.1:8080/mcp"></label><label>運用状態<input readonly value="操作デモ · 実接続なし"></label></div><p class="sample">MCP の登録、健康確認、公開ツール設定は MCP 管理に集約します。既存のワークスペース設定は維持します。Muxivra の登録方式は stdio と Streamable HTTP のみです。</p></section><section id="checks" hidden><p class="sample">サンプル環境で設定値を検証します。外部サービスへの通信は行いません。</p><div class="card" id="results"></div><div class="card"><div class="sectionhead"><h2>MCP Gateway · Muxivra</h2><button id="check-gateway-demo">確認（模擬）</button></div><div id="gateway-check-summary" class="check"><b>登録 MCP</b><span>未確認</span><button id="open-mcp-checks">MCP 管理を開く</button></div><p class="sample">実サービスへ通信しない操作デモ。</p></div></section><section id="diff" hidden><div class="card"><div class="sectionhead"><h2>比較条件</h2><span class="sample">サンプルデータ</span></div><div class="grid"><label>種別<select id="kind"><option>設計書</option><option>ソースコード</option></select></label><label>比較元<select id="base"></select></label><label>比較先<select id="target"></select></label></div></div><div class="card"><h2>差分プレビュー</h2><label>対象画面<select id="screen"><option>住所変更登録</option><option>契約照会</option></select></label><div id="delta"></div><button id="handoff">選択した差分を Chat に渡す</button><div id="request" hidden class="card"><h2>Hisha Chat · 操作デモ</h2><label>送信内容<textarea id="draft" rows="8" style="width:100%"></textarea></label><button id="submitDraft" class="primary">デモ Chat に送信</button><pre id="conversation" aria-live="polite" hidden></pre></div></div></section><section id="mcpPanel" hidden>
+<div class="mcp-context"><span class="mcp-demo">操作デモ</span><span><span class="dot available"></span> Muxivra（模擬）</span><span class="mono">http://127.0.0.1:8080/mcp</span></div>
+<div class="mcp-tabs" role="navigation" aria-label="MCP 管理メニュー"><button class="mcp-tab active" data-page="servers">サーバー</button><button class="mcp-tab" data-page="tools">ツール管理</button><button class="mcp-tab" data-page="policy">フェーズ別ポリシー</button><button class="mcp-tab" data-page="logs">運用ログ</button></div>
+<div id="app"></div><div id="modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modal-title"></div><div id="toast" class="toast hidden" role="status"></div>
+</section><div class="status" role="status" id="notice"></div></main><script>
+const $=s=>document.querySelector(s), pages=['ワークスペース設定','環境チェック','差分を確認','MCP 管理'],groups=['Oracle データベース','Playwright','ナレッジベース','Python 実行環境','出力先フォルダー','同梱 MCP'];
+const defaults={host:'db-dev.example.test',port:'1521',service:'CISDEV',user:'CIS_APP',password:'',url:'http://localhost:8080/cis/',transport:'Streamable HTTP',mcp:'http://localhost:8931/mcp',cmd:'',kb:'https://kb.example.test/mcp',version:'3Q上期 / release',python:'python3',out:'./evidence',debugMode:'有効',customMode:'有効',debugTools:'',playwrightTools:''};
+let values={...defaults},page=0,results=groups.map(()=> '未確認');
+const keys=Object.keys(defaults).filter(k=>k!=='password');
+const namespace='hisha.demo.profile.mcp-preview.v1';
+let savedCustom={}, draftCustom={}, legacy={}, pending=null;
+let oldSettings=null;try{oldSettings=JSON.parse(localStorage.getItem('hisha.demo.settings')||'null')}catch{}
+
+const field=(key,title,choices)=>'<label>'+title+(choices?'<select id="'+key+'">'+choices.map(v=>'<option>'+v+'</option>').join('')+'</select>':'<input id="'+key+'" type="'+(key==='password'?'password':'text')+'" autocomplete="off">')+'</label>';
+const grid=(...items)=>'<div class="grid">'+items.join('')+'</div>';
+const forms=[grid(field('host','ホスト名'),field('port','ポート'),field('service','サービス名'))+grid(field('user','ユーザー名'),field('password','パスワード（デモ用・保存対象外）')),grid(field('url','テスト対象のベース URL'),field('transport','MCP 接続方式',['stdio','Streamable HTTP','SSE（旧方式）']))+grid(field('mcp','MCP サーバー URL'),field('cmd','起動コマンド')),grid(field('kb','接続先 URL'),field('version','参照バージョン',['3Q上期 / release','3Q上期 / preview','3Q上期 / current'])),field('python','インタープリター'),field('out','Evidence の保存先'),'<p class="sample">別プロジェクトのビルド成果物を拡張機能に同梱します。以下はデモ実装です。</p>'+grid(field('debugMode','Debug MCP · 0.1.0',['有効','無効']),field('customMode','自社 MCP · 0.1.0',['有効','無効']))+'<p>接続方式　標準入出力（stdio）</p>'];
+forms[1]+=field('playwrightTools','Playwright MCP · 許可ツール名（カンマ区切り）');
+forms[5]+=field('debugTools','Debug MCP · 許可ツール名（カンマ区切り）');
+$('#settings').innerHTML=groups.map((g,i)=>{const test='<button data-test="'+i+'">設定をチェック</button>',body=forms[i]+'<div class="status" role="status" id="msg'+i+'"></div>';return i<2?'<div class="card"><div class="sectionhead"><h2>'+g+'</h2>'+test+'</div>'+body+'</div>':'<details><summary>'+g+'</summary>'+body+test+'</details>'}).join('');
+for(const k of Object.keys(defaults))$('#'+k).value=values[k];
+const catalogs={
+ playwrightTools:['browser_snapshot','browser_click','browser_navigate'],
+ debugTools:['debug_prototype_info']
+};
+function toolNames(value){return [...new Set(value.trim().split(/[,\s]+/).filter(Boolean))]}
+function renderTools(key){
+ const store=$('#'+key), box=$('#list_'+key);
+ const allowed=toolNames(store.value), names=[...new Set([...catalogs[key],...allowed])];
+ box.replaceChildren();
+ const heading=document.createElement('strong');heading.textContent='使用を許可するツール　'+allowed.length+' 件';
+ const help=document.createElement('p');help.className='sample';help.textContent='検出例から選択して保存します。未選択のツールは許可されません。';
+ box.append(heading,help);
+ for(const name of names){
+  const row=document.createElement('label'), check=document.createElement('input');
+  check.type='checkbox';check.checked=allowed.includes(name);check.style.cssText='width:auto;margin:0 8px 0 0';
+  row.style.cssText='display:inline-flex;align-items:center;margin:0 16px 6px 0';
+  check.onchange=()=>{const selected=toolNames(store.value).filter(x=>x!==name);if(check.checked)selected.push(name);store.value=selected.join(', ');store.dispatchEvent(new Event('input',{bubbles:true}));};
+  row.append(check,document.createTextNode(name+(catalogs[key].includes(name)?'':'（保存済み・検出未確認）')));box.append(row);
+ }
+}
+for(const key of Object.keys(catalogs)){
+ const label=$('#'+key).parentElement;label.hidden=true;label.style.display='none';
+ const box=document.createElement('div');box.id='list_'+key;box.style.marginTop='14px';label.after(box);
+}
+function mode(){const transport=$('#transport').value,http=transport!=='stdio';$('#mcp').parentNode.firstChild.textContent=transport==='SSE（旧方式）'?'SSE エンドポイント URL':'MCP エンドポイント URL';$('#mcp').parentNode.style.display=http?'block':'none';$('#cmd').parentNode.style.display=http?'none':'block'}mode();
+function view(n){page=n;$('#profileTools').hidden=n!==0;$('#gateway-settings').hidden=n!==0;$('#notice').textContent='';['settings','checks','diff','mcpPanel'].forEach((id,i)=>$('#'+id).hidden=i!==n);document.querySelectorAll('nav button').forEach((b,i)=>b.classList.toggle('active',i===n));$('h1').textContent=pages[n];$('#action').textContent=['設定を保存','すべてチェック','差分を再表示','すべてチェック'][n];if(n===1)draw();if(n===3)window.hishaMcpDemo?.show()}
+pages.forEach((p,i)=>{let b=document.createElement('button');b.textContent=['⚙　','◎　','⑂　','◇　'][i]+p;b.onclick=()=>view(i);$('nav').append(b)});
+function draw(){ $('#results').innerHTML=groups.map((g,i)=>'<div class="check"><b>'+g+'</b><span>'+results[i]+'</span><button data-test="'+i+'">確認</button><button data-edit="'+i+'">設定を開く</button></div>').join('')}
+function url(v){try{return ['http:','https:'].includes(new URL(v).protocol)}catch{return false}}
+function test(i){if(i===5){const enabled=['debugMode','customMode'].filter(id=>$('#'+id).value==='有効').map(id=>id==='debugMode'?'debug':'custom');results[i]=enabled.length?(bridge?'同梱ツールを確認中…':'デモ · 有効なサービス: '+enabled.join(', ')):'対象なし（すべて無効）';$('#msg5').textContent=results[i];draw();if(bridge&&enabled.length)bridge.postMessage({type:'bundleCheck',enabled});return}const v=k=>$('#'+k).value.trim(),issues=[!v('host')||!v('service')||!v('user')?'接続先とユーザー名を入力してください':!/^\d+$/.test(v('port'))||+v('port')<1||+v('port')>65535?'ポートは 1〜65535 で指定してください':'',!url(v('url'))?'テスト対象 URL を確認してください':v('transport')!=='stdio'?!url(v('mcp'))?'MCP サーバー URL を確認してください':'':!v('cmd')?'起動コマンドを入力してください':'',!url(v('kb'))?'接続先 URL を確認してください':'',!v('python')?'インタープリターを入力してください':'',!v('out')?'保存先を入力してください':''];results[i]=issues[i]?'要設定 · '+issues[i]:'✓ 設定形式 OK（デモ）';$('#msg'+i).textContent=results[i];draw()}
+document.addEventListener('click',e=>{if(e.target.dataset.test!==undefined)test(+e.target.dataset.test);if(e.target.dataset.edit!==undefined){const i=+e.target.dataset.edit;view(0);const card=$('#msg'+i).parentElement;if(card.tagName==='DETAILS')card.open=true;card.querySelector('input,select')?.scrollIntoView({block:'center'})}});
+$('#settings').oninput=e=>{
+ if(!Object.hasOwn(defaults,e.target.id))return;
+ const key=e.target.id;
+ if(keys.includes(key))draftCustom[key]=e.target.value;
+ mode();const i=[...$('#settings').children].indexOf(e.target.closest('.card,details'));
+ if(i>=0){results[i]='未確認';$('#msg'+i).textContent=''}
+ dismissPreview();updateState();
+};
+const samples=[{'3Q上期 / release':'郵便番号は任意入力','3Q上期 / preview':'郵便番号は必須・7桁','3Q上期 / current':'郵便番号は必須'},{main:'validateAddress(form);','作業ツリー':'validatePostalCode(form);\nvalidateAddress(form);'}];
+const bridge=typeof acquireVsCodeApi==='function'?acquireVsCodeApi():null;
+window.addEventListener('message',e=>{if(e.data?.type==='bundleResult'){results[5]=e.data.ok?'同梱ツール確認済み':'同梱ツール確認失敗';$('#msg5').textContent=results[5]+' · '+e.data.detail;draw()}});
+const variants=[
+ ['郵便番号は任意入力','郵便番号は必須・7桁','郵便番号は必須'],
+ ['', '7桁以外の場合は E102 を表示する',''],
+ ['住所確認ダイアログを表示する','','住所確認ダイアログを表示する'],
+ ['契約番号で検索する','契約番号または受付番号で検索する','契約番号で検索する']
+];
+const docs=[['画面仕様書','§4.2 入力条件'],['イベント処理定義書','§3.1 登録時チェック'],['画面遷移図','§2.3 確認ダイアログ'],['画面仕様書','§2.1 検索条件']];
+let changes=[];
+function diff(){
+ const code=$('#kind').selectedIndex===1,a=$('#base').selectedIndex,b=$('#target').selectedIndex;
+ const screen=$('#screen').value;
+ changes=[];$('#delta').replaceChildren();$('#screen').parentElement.hidden=code;
+ if(code && a!==b){const data=Object.values(samples[1]);changes.push(['AddressChangeAction.java','登録処理',data[a],data[b]])}
+ if(!code)variants.forEach((v,i)=>{if((screen==='契約照会')===(i===3)&&v[a]!==v[b])changes.push([...docs[i],v[a],v[b]])});
+ changes.forEach(([doc,section,before,after],i)=>{const d=document.createElement('details'),summary=document.createElement('summary'),c=document.createElement('input'),raw=document.createElement('pre');d.open=i===0;c.type='checkbox';c.checked=true;c.style.width='auto';c.setAttribute('aria-label',doc+'を選択');summary.append(c,'　'+(!before?'追加':!after?'削除':'変更')+'　'+doc+'　'+section);raw.textContent='変更前　'+(before||'（記載なし）')+'\n変更後　'+(after||'（記載なし）');d.append(summary,raw);$('#delta').append(d)});
+ if(!changes.length)$('#delta').textContent='この条件で差分はありません。';
+ $('#handoff').disabled=!changes.length;$('#request').hidden=true
+}
+function choices(){const data=Object.keys(samples[$('#kind').selectedIndex]);for(const k of ['base','target'])$('#'+k).replaceChildren(...data.map(v=>new Option(v,v)));$('#target').selectedIndex=1;diff()}
+$('#delta').onchange=()=>{$('#request').hidden=true;$('#handoff').disabled=!$('#delta input:checked')};
+$('#kind').onchange=choices;$('#base').onchange=$('#target').onchange=$('#screen').onchange=diff;
+$('#handoff').onclick=()=>{
+ const text=['次の差分を根拠として、影響範囲と必要な PG／UT を調査してください。','ワークスペース: cis-web','出典: '+($('#kind').selectedIndex?'Git（サンプル）':'CIS 設計ナレッジ（サンプル）／'+$('#screen').value),'比較元: '+$('#base').value,'比較先: '+$('#target').value,...changes.flatMap(([doc,sec,old,next],i)=>$('#delta').querySelectorAll('input')[i].checked?['','■ '+doc+' '+sec,'変更前: '+(old||'（記載なし）'),'変更後: '+(next||'（記載なし）')]:[])].join('\n');
+ if(bridge){bridge.postMessage({type:'chat',text});return}
+ $('#draft').value=text;$('#request').hidden=false;$('#conversation').hidden=true;$('#draft').focus()
+};
+$('#submitDraft').onclick=()=>{if(!$('#draft').value.trim())return;$('#conversation').hidden=false;$('#conversation').textContent='受信済み · Hisha Chat（デモ）\n\n'+$('#draft').value};
+const options={transport:['stdio','Streamable HTTP','SSE（旧方式）'],version:['3Q上期 / release','3Q上期 / preview','3Q上期 / current'],debugMode:['有効','無効'],customMode:['有効','無効']};
+function migrateTransport(settings){
+ if(settings?.transport==='HTTP')settings.transport='Streamable HTTP';
+ if(settings?.transport==='ローカル起動')settings.transport='stdio';
+ return settings;
+}
+function clean(input){
+ migrateTransport(input);
+ const out={};
+ for(const k of keys)if(typeof input?.[k]==='string'&&(!options[k]||options[k].includes(input[k])))out[k]=input[k];
+ return out;
+}
+function effective(){return {...defaults,...draftCustom}}
+function changed(){return keys.some(k=>(draftCustom[k]??defaults[k])!==(savedCustom[k]??defaults[k]))}
+const resetButtons={};
+for(const key of keys){
+ const btn=document.createElement('button');
+ btn.className='fieldReset';btn.textContent='標準値に戻す';btn.title='標準値：'+(defaults[key]||'（空）');
+ const field=$('#'+key);
+ (catalogs[key]?$('#list_'+key):field).after(btn);
+ btn.onclick=e=>{e.preventDefault();field.value=defaults[key];field.dispatchEvent(new Event('input',{bubbles:true}));};
+ resetButtons[key]=btn;
+}
+function updateState(){
+ const data=effective(),diff=keys.filter(k=>data[k]!==defaults[k]);
+ $('#saveState').textContent=changed()?'● 未保存':'保存済み';
+ $('#resetAll').disabled=diff.length===0;
+ $('#profileHint').textContent=diff.length?'標準値から変更した項目：'+diff.length+' 件':'標準値を使用中。各項目を直接編集できます。';
+ for(const k of keys)resetButtons[k].hidden=!diff.includes(k);
+ for(const k of Object.keys(catalogs))renderTools(k);
+}
+function dismissPreview(){pending=null;$('#previewBox').hidden=true;$('#profileMessage').textContent=''}
+function showProfile(){
+ dismissPreview();const data=effective();
+ for(const k of keys)$('#'+k).value=data[k];
+ results=groups.map(()=> '未確認');groups.forEach((_,i)=>$('#msg'+i).textContent='');mode();updateState();
+}
+function restore(record){
+ legacy=clean(record?.legacy??(record?.mode==='standard'?record.custom:{}));
+ $('#legacy').hidden=!keys.some(k=>legacy[k]!==undefined&&legacy[k]!==defaults[k]);
+ savedCustom=record?.mode==='standard'?{}:clean(record?.overrides??record?.custom);draftCustom={...savedCustom};showProfile();
+}
+$('#legacy').onclick=()=>previewImport(JSON.stringify({format:'hisha-workspace',schemaVersion:1,settings:legacy}));
+$('#resetAll').onclick=()=>{draftCustom={};showProfile();$('#profileMessage').textContent='標準値に戻しました。「設定を保存」で確定します。'};
+function saveConfig(){
+ const record={overrides:Object.fromEntries(keys.filter(k=>effective()[k]!==defaults[k]).map(k=>[k,effective()[k]])),legacy:{...legacy}};
+ if(bridge){bridge.postMessage({type:'profileSave',record});return}
+ try{localStorage.setItem(namespace,JSON.stringify(record));saved(record)}catch{$('#profileMessage').textContent='設定を保存できませんでした。エクスポートで控えを保存できます。'}
+}
+function saved(record){savedCustom=clean(record.overrides);updateState();$('#profileMessage').textContent=bridge?'.hisha/settings.json に保存しました。':'このブラウザーに保存しました。'}
+function exportConfig(){
+ const settings=Object.fromEntries(keys.map(k=>[k,effective()[k]]));
+ const text=JSON.stringify({format:'hisha-workspace',schemaVersion:1,settings},null,2);
+ if(bridge){bridge.postMessage({type:'profileExport',text});return}
+ const a=document.createElement('a'),u=URL.createObjectURL(new Blob([text],{type:'application/json'}));
+ a.href=u;a.download='hisha-settings.json';a.click();setTimeout(()=>URL.revokeObjectURL(u),1500);
+}
+function previewImport(text){
+ dismissPreview();
+ try{
+ const file=JSON.parse(text);
+ if(file?.format!=='hisha-workspace'||file.schemaVersion!==1||!file.settings||typeof file.settings!=='object'||Array.isArray(file.settings))throw Error('対応する形式は Hisha 設定 JSON（v1）です。');
+ migrateTransport(file.settings);const items=Object.entries(file.settings);
+ for(const [k,v] of items){if(!keys.includes(k)||typeof v!=='string'||v.length>4096||options[k]&&!options[k].includes(v))throw Error('未対応または不正な設定項目があります。')}
+ const source=effective(),next={...source,...file.settings};
+ const lines=keys.filter(k=>source[k]!==next[k]).map(k=>$('#'+k).parentElement.firstChild.textContent+'　'+(source[k]||'（空）')+' → '+(next[k]||'（空）'));
+ pending=clean(next);$('#compare').textContent=lines.join('\n')||'現在の表示値と同じです。';$('#previewBox').hidden=false;
+ }catch(e){$('#profileMessage').textContent='インポートできません。'+(e instanceof SyntaxError?'JSON を確認してください。':e.message)}
+}
+$('#applyImport').onclick=()=>{if(!pending)return;draftCustom=pending;showProfile();$('#profileMessage').textContent='取り込みました。「設定を保存」で確定します。'};
+$('#cancelImport').onclick=dismissPreview;$('#exportFile').onclick=exportConfig;
+$('#importFile').onclick=()=>bridge?bridge.postMessage({type:'profileImport'}):$('#picker').click();
+$('#picker').onchange=async e=>{const f=e.target.files[0];e.target.value='';if(!f)return;try{if(f.size>131072)throw Error();previewImport(await f.text())}catch{dismissPreview();$('#profileMessage').textContent='128 KB 以下の設定 JSON を選択してください。'}};
+window.addEventListener('message',({data})=>{
+ if(data?.type==='profileLoad'){restore(data.record);if(data.folder)$('.context').textContent=data.folder+'　/　.hisha/settings.json　·　操作デモ';}
+ if(data?.type==='profileSaved')saved(data.record);
+ if(data?.type==='profileFile')previewImport(data.text);
+ if(data?.type==='profileNotice')$('#profileMessage').textContent=data.text;
+});
+let initial=oldSettings?{mode:'custom',custom:oldSettings}:null;
+try{initial=JSON.parse(localStorage.getItem(namespace)||'null')||JSON.parse(localStorage.getItem('hisha.demo.profile.v1')||'null')||initial}catch{}
+restore(bridge?null:initial);$('#action').onclick=()=>{if(page===1){groups.forEach((_,i)=>test(i));window.hishaMcpDemo?.checkAll()}else if(page===2)diff();else if(page===3)window.hishaMcpDemo?.checkAll();else saveConfig()};choices();view(0);
+const railButton=$('#emblem');
+railButton.onclick=()=>railButton.setAttribute('aria-expanded',String(document.body.classList.toggle('side-open')));
+if(bridge){document.body.classList.add('host');window.addEventListener('message',e=>{if(e.data?.type==='navigate'&&[0,1,2,3].includes(e.data.page))view(e.data.page)});bridge.postMessage({type:'ready'})}
+
+</script><script>
+(function(){
+
+const root=document.getElementById("mcpPanel");
+const $=s=>root.querySelector(s);const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const labels={available:'利用可能',unavailable:'接続失敗',disabled:'無効',unchecked:'未確認',checking:'確認中'};
+const initial=[
+{name:'knowledge',title:'ナレッジベース',transport:'http',endpoint:'http://127.0.0.1:8001/mcp',status:'available',enabled:true,latency:128,tools:['search_documents','get_document','list_versions','find_facts','search_chunks','get_snapshot'],allowed:['search_documents','get_document','list_versions','find_facts'],description:'設計書・仕様書の検索'},
+{name:'graph',title:'Graph MCP',transport:'http',endpoint:'http://127.0.0.1:8002/mcp',status:'available',enabled:true,latency:86,tools:['query_graph','find_dependencies','get_neighbors','trace_evidence','find_paths'],allowed:['query_graph','find_dependencies','get_neighbors'],description:'関連・影響範囲の調査'},
+{name:'playwright',title:'Playwright MCP',transport:'http',endpoint:'http://127.0.0.1:8931/mcp',status:'available',enabled:true,latency:312,tools:['browser_navigate','browser_snapshot','browser_click','browser_type','browser_take_screenshot','browser_evaluate','browser_close'],allowed:['browser_navigate','browser_snapshot','browser_click','browser_type','browser_take_screenshot'],description:'UI テスト実行・証跡'},
+{name:'investigation',title:'自社 MCP',transport:'http',endpoint:'http://127.0.0.1:8003/mcp',status:'unavailable',enabled:true,latency:null,tools:['create_investigation','search_evidence','verify_evidence'],allowed:['search_evidence'],description:'影響調査',error:'MCP_DISCOVERY_FAILED'},
+{name:'diff',title:'差分取得 MCP',transport:'stdio',endpoint:'diff-mcp.exe',status:'available',enabled:true,latency:41,tools:['get_diff','list_changed_files','read_file','get_commit'],allowed:['get_diff','list_changed_files','read_file'],description:'ソース変更の取得'},
+{name:'test-runner',title:'Debug MCP',transport:'stdio',endpoint:'test-runner-mcp.exe',status:'disabled',enabled:false,latency:null,tools:['run_test','get_result','save_evidence'],allowed:['get_result','save_evidence'],description:'テストケース実行'}
+];
+const descriptions={search_documents:'キーワードから設計書・仕様書を検索する',get_document:'文書 ID を指定して原文を取得する',query_graph:'グラフのノードおよび関連を検索する',find_dependencies:'変更対象の依存関係を調査する',browser_snapshot:'ブラウザーのアクセシビリティスナップショットを取得する',get_diff:'ソースコードの差分を取得する',browser_click:'指定した要素をクリックする',run_test:'指定のテストケースを実行する'};
+const phases=[{id:'diff',name:'差分取得',servers:['diff'],mode:'hybrid',limit:8},{id:'investigate',name:'影響調査',servers:['knowledge','graph','diff','investigation'],mode:'search',limit:16},{id:'plan',name:'PG／UT 計画',servers:['knowledge','graph'],mode:'hybrid',limit:12},{id:'execute',name:'テスト実行',servers:['playwright','test-runner'],mode:'hybrid',limit:16}];
+let state={servers:structuredClone(initial),page:'servers',selected:'knowledge',search:'',filter:'all',toolServer:'all',toolSearch:'',phase:'investigate',phaseMode:'search',phaseLimit:16,phaseTools:{},exposure:{mode:'search',max_visible_tools:32,pinned_tools:[]},logs:[{time:'14:32:08',server:'investigation',event:'health_check',outcome:'unavailable'},{time:'14:32:07',server:'playwright',event:'health_check',outcome:'available'},{time:'14:32:04',server:'graph',event:'health_check',outcome:'available'}]};
+function toast(t){$('#toast').textContent=t;$('#toast').classList.remove('hidden');clearTimeout(window.tm);window.tm=setTimeout(()=>$('#toast').classList.add('hidden'),3600)}
+function notifySummary(){const ready=state.servers.filter(x=>x.status==='available').length;const unavailable=state.servers.filter(x=>x.status==='unavailable').length;window.dispatchEvent(new CustomEvent('hisha-mcp-status',{detail:{registered:state.servers.length,ready,unavailable}}))}
+function log(server,event,outcome){state.logs.unshift({time:new Date().toLocaleTimeString('ja-JP'),server,event,outcome});state.logs=state.logs.slice(0,100);notifySummary()}
+function status(s){return '<span class="status '+esc(s.status)+'"><span class="dot '+esc(s.status)+'"></span>'+labels[s.status]+'</span>'}
+function current(){return state.servers.find(x=>x.name===state.selected)}
+function download(name,object){let blob=new Blob([typeof object==='string'?object:JSON.stringify(object,null,2)],{type:'application/json'});let a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000)}
+function modal(title,body,footer){$('#modal').innerHTML='<div class="dialog"><div class="dialogheader"><h2 id="modal-title">'+esc(title)+'</h2><button data-action="close" aria-label="閉じる">✕</button></div><div class="dialogbody">'+body+'</div><div class="dialogfooter">'+footer+'</div></div>';$('#modal').classList.remove('hidden');$('#modal').querySelector('input,textarea,select,button')?.focus()}
+function closeModal(){$('#modal').classList.add('hidden');$('#modal').innerHTML=''}
+function render(focus){const pages={servers:'サーバー',tools:'ツール管理',policy:'フェーズ別ポリシー',logs:'運用ログ'};root.querySelectorAll('.mcp-tab').forEach(x=>x.classList.toggle('active',x.dataset.page===state.page));$('#app').innerHTML=state.page==='servers'?serversPage():state.page==='tools'?toolsPage():state.page==='policy'?policyPage():logsPage();if(focus){let el=root.querySelector('#'+focus.id);if(el){el.focus();try{el.setSelectionRange(focus.pos,focus.pos)}catch{}}}}
+const head=(title,desc,buttons='')=>'<div class="heading"><div><h2>'+title+'</h2><p>'+desc+'</p></div><div class="actions">'+buttons+'</div></div>';
+const btn=(act,label,cl='',extra='')=>'<button class="'+cl+'" data-action="'+act+'" '+extra+'>'+label+'</button>';
+function serversPage(){
+let avail=state.servers.filter(x=>x.status==='available').length, bad=state.servers.filter(x=>x.status==='unavailable').length;
+let allowed=state.servers.reduce((a,s)=>a+(s.enabled?s.allowed.length:0),0), visible=state.exposure.mode==='search'?3:state.exposure.mode==='direct'?allowed:3+state.exposure.pinned_tools.length;
+let rows=state.servers.filter(x=>(state.filter==='all'||x.status===state.filter)&&[x.name,x.title,x.description].join(' ').toLowerCase().includes(state.search.toLowerCase()));
+let detail=current();
+return head('MCP サーバー','登録済みサーバーの接続状態、ツール公開設定、稼働操作を管理します。',btn('import','インポート')+btn('add','＋ MCP を追加','primary'))+
+'<div class="metrics">'+metric('登録サーバー',state.servers.length,'構成済み')+metric('利用可能','<span style="color:#286d58">'+avail+'</span>','initialize / tools/list')+metric('要確認','<span style="color:#ae392e">'+bad+'</span>','接続失敗')+metric('公開予定ツール',visible+' <small>/ '+state.exposure.max_visible_tools+'</small>',allowed+' ツールを許可')+'</div>'+
+'<div class="split"><section class="panel"><div class="panel-title"><h3>サーバー一覧</h3><span class="muted">'+state.servers.length+' 件</span></div><div class="toolbar"><input id="serverSearch" placeholder="サーバーを検索" value="'+esc(state.search)+'"><select id="serverFilter"><option value="all">すべての状態</option>'+Object.entries(labels).map(([k,v])=>'<option value="'+k+'" '+(state.filter===k?'selected':'')+'>'+v+'</option>').join('')+'</select></div><div class="table-wrap"><table><thead><tr><th>サーバー</th><th>接続</th><th>状態</th><th>許可 / 全体</th><th>応答</th></tr></thead><tbody>'+
+rows.map(s=>'<tr class="data '+(state.selected===s.name?'selected':'')+'" data-select="'+esc(s.name)+'"><td><span class="server-name">'+esc(s.title)+'</span><span class="server-meta">'+esc(s.name)+' · '+esc(s.description)+'</span></td><td><span class="tag">'+(s.transport==='stdio'?'stdio':'HTTP')+'</span></td><td>'+status(s)+'</td><td><span class="mono">'+(s.enabled?s.allowed.length:0)+' / '+s.tools.length+'</span></td><td class="mono muted">'+(s.latency==null?'—':s.latency+' ms')+'</td></tr>').join('')+
+'</tbody></table>'+(rows.length?'':'<div class="empty">一致するサーバーがありません。</div>')+'</div><div class="footer"><span>最終確認結果（模擬）</span><button data-action="export" style="padding:3px 8px">Gateway 設定を出力</button></div></section>'+
+(detail?'<section class="panel detail"><div class="panel-title"><div class="detail-title"><div class="server-icon">'+esc(detail.name.slice(0,2).toUpperCase())+'</div><div><h3>'+esc(detail.title)+'</h3><small>'+esc(detail.name)+'</small></div></div>'+btn('edit','編集')+'</div><div class="panel-body">'+status(detail)+'<dl class="keyval"><dt>トランスポート</dt><dd>'+esc(detail.transport==='http'?'Streamable HTTP':'stdio')+'</dd><dt>接続先 / コマンド</dt><dd class="mono">'+esc(detail.endpoint)+'</dd><dt>応答時間</dt><dd>'+(detail.latency==null?'—':detail.latency+' ms')+'</dd><dt>許可ツール</dt><dd>'+detail.allowed.length+' / '+detail.tools.length+'</dd></dl>'+(detail.error?'<div class="note errnote"><b>'+esc(detail.error)+'</b><div>接続先の起動状態や設定を確認してください。</div></div><div style="height:12px"></div>':'')+'<div class="detail-actions">'+btn('check','⟳ 接続確認','full',detail.enabled?'':'disabled')+btn(detail.enabled?'stop':'start',detail.enabled?'停止':'開始')+btn('restart','再起動','',detail.enabled?'':'disabled')+btn('view-tools','ツール一覧','full')+'</div><div class="sectionline"></div><h3>公開許可ツール</h3><div class="chips" style="margin-top:9px">'+(detail.allowed.map(t=>'<span class="chip">'+esc(t)+'</span>').join('')||'<span class="muted">なし</span>')+'</div><div class="sectionline"></div>'+btn('delete','登録を削除','danger')+'</div></section>':'<div class="panel empty">サーバーを選択してください。</div>')+'</div>';
+}
+function metric(label,v,d){return '<div class="metric"><div class="muted">'+label+'</div><div class="value">'+v+'</div><div class="desc">'+d+'</div></div>'}
+function toolsPage(){
+let all=state.servers.flatMap(s=>s.tools.map(t=>({s,t}))).filter(x=>(state.toolServer==='all'||x.s.name===state.toolServer)&&(x.t+' '+x.s.name).toLowerCase().includes(state.toolSearch.toLowerCase()));
+let allowed=all.filter(x=>x.s.allowed.includes(x.t)).length;
+return head('ツール管理','サーバーのツール定義を確認し、明示的に許可する操作を選択します。',btn('export-policy','ポリシー JSON','primary'))+'<section class="panel"><div class="panel-title"><h3>ツールカタログ</h3><span class="tag">'+allowed+' / '+all.length+' 許可</span></div><div class="toolbar"><input id="toolSearch" placeholder="ツール名を検索" value="'+esc(state.toolSearch)+'"><select id="toolServer"><option value="all">全サーバー</option>'+state.servers.map(s=>'<option value="'+esc(s.name)+'" '+(s.name===state.toolServer?'selected':'')+'>'+esc(s.title)+'</option>').join('')+'</select></div>'+
+all.map(({s,t})=>'<div class="tool-item"><input type="checkbox" aria-label="'+esc(t)+' の公開許可" data-tool="'+esc(s.name+'__'+t)+'" '+(s.allowed.includes(t)?'checked':'')+'><div><div class="tool-name mono">'+esc(s.name+'__'+t)+'</div><div class="tool-desc">'+esc(descriptions[t]||s.description+' — '+t)+'</div></div><span class="tag">'+esc(s.name)+'</span>'+btn('schema','Schema','','data-schema="'+esc(s.name+'__'+t)+'"')+'</div>').join('')+
+(all.length?'':'<div class="empty">該当するツールがありません。</div>')+'<div class="footer"><span>変更はこの画面のデモ状態に反映されます。</span><span>API: PUT /api/v1/policy</span></div></section>';
+}
+function loadPhase(id){let p=phases.find(x=>x.id===id);state.phase=id;state.phaseMode=p.mode;state.phaseLimit=p.limit;state.phaseTools=Object.fromEntries(state.servers.map(s=>[s.name,p.servers.includes(s.name)?[...s.allowed]:[]]));}
+loadPhase('investigate');
+function policyBody(){return {exposure:{mode:state.phaseMode,max_visible_tools:Number(state.phaseLimit),pinned_tools:state.phaseMode==='hybrid'?Object.entries(state.phaseTools).flatMap(([s,ts])=>ts.map(t=>s+'__'+t)).slice(0,Math.max(0,state.phaseLimit-3)):[]},server_tools:state.phaseTools}}
+function policyPage(){
+let allowed=Object.values(state.phaseTools).flat().length;let visible=state.phaseMode==='search'?3:state.phaseMode==='direct'?allowed:3+Math.min(allowed,Math.max(0,state.phaseLimit-3));let overflow=visible>state.phaseLimit||state.phaseLimit<(state.phaseMode==='direct'?1:3);
+return head('フェーズ別ポリシー','フェーズごとに利用する MCP とツールを選択し、AI へ公開するツール数を制御します。',btn('export-policy','JSON 出力')+btn('apply','模擬適用','primary',overflow?'disabled':''))+
+'<div class="phase-grid">'+phases.map(p=>'<button class="phase '+(state.phase===p.id?'active':'')+'" data-phase="'+p.id+'"><h3>'+esc(p.name)+'</h3><small>'+p.mode+' · 上限 '+p.limit+'</small></button>').join('')+'</div><div class="policy-row"><section class="panel"><div class="panel-title"><h3>公開方式</h3></div><div class="panel-body fields"><div class="field"><label>Tool exposure</label><select id="phaseMode">'+[['direct','Direct — 許可ツールを直接公開'],['search','Search — 3 つの検索・呼び出しツール'],['hybrid','Hybrid — 検索 + 固定ツール']].map(([k,v])=>'<option value="'+k+'" '+(state.phaseMode===k?'selected':'')+'>'+v+'</option>').join('')+'</select></div><div class="field"><label>公開ツール上限（1〜128）</label><input id="phaseLimit" type="number" min="1" max="128" value="'+state.phaseLimit+'"></div></div></section><section class="panel"><div class="panel-title"><h3>ツール予算</h3><span class="tag">'+allowed+' 許可</span></div><div class="panel-body"><div style="font-size:30px;font-weight:650">'+visible+' <span class="muted" style="font-size:16px">/ '+state.phaseLimit+'</span></div><div class="progress"><div style="width:'+Math.min(100,visible/Math.max(1,state.phaseLimit)*100)+'%;background:'+(overflow?'#ae392e':'#bd482a')+'"></div></div><p class="muted">設定上の公開予定数。実際に公開されるツールは利用可能な MCP に限られます。</p>'+(overflow?'<div class="note errnote" style="margin-top:10px">公開数が上限を超過しています。</div>':'')+'</div></section></div>'+
+'<section class="panel"><div class="panel-title"><h3>フェーズの許可ツール</h3><span class="muted">未選択のツールは拒否</span></div>'+state.servers.map(s=>'<div class="panel-body" style="border-bottom:1px solid var(--line)"><div style="display:flex;justify-content:space-between;align-items:center;gap:10px"><h3>'+esc(s.title)+' <small>'+esc(s.name)+'</small></h3><label class="checkgroup"><input type="checkbox" data-phase-server="'+esc(s.name)+'" '+(s.tools.length>0&&state.phaseTools[s.name]?.length===s.tools.length?'checked':'')+'>全選択</label></div><div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(185px,1fr));gap:7px;margin-top:10px">'+s.tools.map(t=>'<label class="checkgroup mono"><input type="checkbox" data-phase-tool="'+esc(s.name+'__'+t)+'" '+(state.phaseTools[s.name]?.includes(t)?'checked':'')+'>'+esc(t)+'</label>').join('')+'</div></div>').join('')+'<div class="footer">API: PUT /api/v1/policy — revision を指定 · 新規セッションに反映</div></section>';
+}
+function logsPage(){return head('運用ログ','接続確認、設定変更、ライフサイクル操作の模擬イベントを確認します。',btn('export-logs','JSON 出力'))+'<section class="panel"><div class="panel-title"><h3>最近のイベント</h3><span class="tag">デモ · 最大100件</span></div><div class="table-wrap"><table><thead><tr><th>時刻</th><th>サーバー</th><th>イベント</th><th>結果</th></tr></thead><tbody>'+state.logs.map(l=>'<tr><td class="mono">'+esc(l.time)+'</td><td>'+esc(l.server)+'</td><td class="mono logtype">'+esc(l.event)+'</td><td style="color:'+(l.outcome==='unavailable'?'#ae392e':'#286d58')+'">'+esc(l.outcome)+'</td></tr>').join('')+'</tbody></table></div><div class="footer">API: GET /api/v1/events · 引数・結果・認証情報は記録しません。</div></section>'}
+function registerDialog(s){modal(s?'MCP サーバーの編集':'MCP サーバーの追加','<form id="registerForm" class="fields"><div class="two"><div class="field"><label for="name">サーバー ID</label><input id="name" required pattern="[A-Za-z0-9_-]{1,24}" value="'+esc(s?.name||'')+'" '+(s?'readonly':'')+' placeholder="knowledge"></div><div class="field"><label for="title">表示名</label><input id="title" value="'+esc(s?.title||'')+'" placeholder="Knowledge Base"></div></div><div class="field"><label for="mcpTransport">接続方式</label><select id="mcpTransport"><option value="http" '+(s?.transport==='http'?'selected':'')+'>Streamable HTTP</option><option value="stdio" '+(s?.transport==='stdio'?'selected':'')+'>stdio</option></select></div><div class="field"><label id="endpointLabel" for="endpoint">接続先 URL / コマンド</label><input id="endpoint" required value="'+esc(s?.endpoint||'')+'" placeholder="http://127.0.0.1:8001/mcp"></div><div class="field"><label for="args">引数（JSON 配列・stdio のみ）</label><input id="args" value="'+esc(JSON.stringify(s?.args||[]))+'"></div><div class="field"><label for="authenv">Bearer token 環境変数（任意）</label><input id="authenv" value="'+esc(s?.authenv||'')+'" placeholder="MCP_ACCESS_TOKEN"><small>トークンの実値はここに入力しないでください。</small></div><div class="field"><label for="desc">説明</label><input id="desc" value="'+esc(s?.description||'')+'"></div><label class="checkgroup"><input id="enabled" type="checkbox" '+(s?.enabled?'checked':'')+'>有効化して登録</label><div class="note">新しいツールは既定で未許可です。登録後に接続確認とツール許可を設定してください。実際のコマンドは実行されません。</div></form>',btn('close','キャンセル')+btn(s?'save-edit':'save-new','保存','primary'));$('#mcpTransport').dispatchEvent(new Event('change',{bubbles:true}));}
+function saveServer(edit){let form=$('#registerForm');if(!form.reportValidity())return;let name=$('#name').value.trim(),transport=$('#mcpTransport').value,endpoint=$('#endpoint').value.trim(),args=[];if(name.includes('__'))return toast('ID に連続したアンダースコアは使用できません。');if(!edit&&state.servers.some(s=>s.name===name))return toast('同じ ID が既に登録されています。');if(transport==='http'){try{let u=new URL(endpoint);if(!['http:','https:'].includes(u.protocol))throw 0}catch{return toast('HTTP(S) URL を指定してください。')}}else{try{args=JSON.parse($('#args').value);if(!Array.isArray(args)||args.some(x=>typeof x!=='string'))throw 0}catch{return toast('引数は文字列の JSON 配列を指定してください。')}}let previous=edit?current():null;let enabled=$('#enabled').checked,obj={name,title:$('#title').value||name,transport,endpoint,args,authenv:$('#authenv').value,description:$('#desc').value,enabled,status:enabled?'unchecked':'disabled',latency:null,tools:previous?.tools||[],allowed:previous?.allowed||[]};if(edit)state.servers=state.servers.map(x=>x.name===name?obj:x);else state.servers.push(obj);state.selected=name;state.phaseTools[name]??=[];log(name,'config_changed','ok');closeModal();render();toast('デモ構成を保存しました。')}
+async function check(name,restart=false){let s=state.servers.find(x=>x.name===name);if(!s||!s.enabled)return;s.status='checking';s.error=null;render();await new Promise(r=>setTimeout(r,650));if(!state.servers.includes(s)||!s.enabled||s.status!=='checking')return;if(s.name==='investigation'){s.status='unavailable';s.error='MCP_DISCOVERY_FAILED';s.latency=null}else{s.status='available';s.latency=40+Math.floor(Math.random()*260);if(!s.tools.length){s.tools=['sample_read','sample_list'];s.allowed=[]}}log(name,restart?'restart':'health_check',s.status);render();}
+function exportPolicy(){download('muxivra-policy.json',state.page==='policy'?policyBody():{exposure:state.exposure,server_tools:Object.fromEntries(state.servers.map(s=>[s.name,s.allowed]))});toast('ポリシー JSON を出力しました。')}
+root.addEventListener('click',async e=>{
+let nav=e.target.closest('[data-page]');if(nav){state.page=nav.dataset.page;render();return}
+let tr=e.target.closest('[data-select]');if(tr){state.selected=tr.dataset.select;render();return}
+let phase=e.target.closest('[data-phase]');if(phase){loadPhase(phase.dataset.phase);render();return}
+let b=e.target.closest('[data-action]');if(!b||b.disabled)return;let a=b.dataset.action,s=current();
+switch(a){
+case'close':closeModal();break;case'add':registerDialog();break;case'edit':if(s)registerDialog(s);break;case'save-new':saveServer(false);break;case'save-edit':saveServer(true);break;
+case'check':if(s)await check(s.name);toast('模擬接続確認が完了しました。');break;
+case'check-all':await Promise.all(state.servers.filter(x=>x.enabled).map(x=>check(x.name)));toast('全サーバーの模擬確認が完了しました。');break;
+case'start':if(s){s.enabled=true;s.status='unchecked';log(s.name,'start','ok');await check(s.name)}break;
+case'stop':if(s){s.enabled=false;s.status='disabled';s.latency=null;s.error=null;log(s.name,'stop','ok');render();toast('模擬停止しました。')}break;
+case'restart':if(s)await check(s.name,true);toast('模擬再起動しました。');break;
+case'delete':if(s)modal('登録の削除','<p>'+esc(s.title)+' をデモ登録から削除します。</p>',btn('close','キャンセル')+btn('confirm-delete','削除','danger'));break;
+case'confirm-delete':if(s){state.servers=state.servers.filter(x=>x!==s);delete state.phaseTools[s.name];state.selected=state.servers[0]?.name;log(s.name,'delete','ok');closeModal();render()}break;
+case'view-tools':state.page='tools';state.toolServer=s?.name||'all';render();break;case'back':state.page='servers';render();break;
+case'schema':{let name=b.dataset.schema;let [server,...rest]=name.split('__');let t=rest.join('__');let schema={name,server,description:descriptions[t]||'デモ定義',inputSchema:{type:'object',properties:{query:{type:'string',description:'デモ引数'}},required:['query']}};modal('ツール Schema（例）','<pre class="json">'+esc(JSON.stringify(schema,null,2))+'</pre>',btn('close','閉じる'));break}
+case'export-policy':exportPolicy();break;
+case'apply':{let policy=policyBody();modal('ポリシーの適用（模擬）','<p style="margin-bottom:12px">実際の Gateway へは送信しません。デモ構成の許可リストと公開方式を更新します。</p><pre class="json">'+esc(JSON.stringify(policy,null,2))+'</pre>',btn('close','キャンセル')+btn('confirm-apply','模擬適用','primary'));break}
+case'confirm-apply':{let p=policyBody();state.exposure=p.exposure;state.servers.forEach(s=>s.allowed=[...(p.server_tools[s.name]||[])]);log('gateway','policy_changed','ok');closeModal();state.page='servers';render();toast('デモポリシーを適用しました。');break}
+case'export':modal('Gateway 接続設定の出力','<div class="fields"><div class="field"><label>クライアント</label><select id="exportFormat"><option value="vscode">VS Code (JSON)</option><option value="claude">Claude Code (JSON)</option><option value="codex">Codex (TOML)</option></select></div><pre class="json" id="exportCode"></pre><div class="note">接続設定は Gateway 1 件のみです。実際の URL に合わせて編集してください。</div></div>',btn('close','閉じる')+btn('download-export','ファイル出力','primary'));updateExport();break;
+case'download-export':{let t=$('#exportFormat').value;download(t==='codex'?'config.toml':'mcp.json',$('#exportCode').textContent);break}
+case'export-logs':download('muxivra-events-demo.json',state.logs);break;
+case'import':modal('MCP 構成のインポート（模擬）','<div class="fields"><div class="field"><label>VS Code / Claude Code JSON</label><textarea id="importText" rows="9" placeholder=\'{"servers":{"example":{"type":"http","url":"http://127.0.0.1:9000/mcp"}}}\'></textarea></div><div class="note">旧式 SSE は対象外。インポートしたサーバーは無効・ツール未許可で登録します。機密値は取得しません。</div></div>',btn('close','キャンセル')+btn('import-confirm','模擬インポート','primary'));break;
+case'import-confirm':{try{let data=JSON.parse($('#importText').value);let servers=data.servers||data.mcpServers;if(!servers||typeof servers!=='object')throw 0;let count=0;for(let [name,c] of Object.entries(servers)){if(!/^[\w-]{1,24}$/.test(name)||name.includes('__')||state.servers.some(x=>x.name===name)||c?.type==='sse'||(!c?.command&&!c?.url))continue;state.servers.push({name,title:name,transport:c.command?'stdio':'http',endpoint:c.command||c.url,description:'インポート済み',enabled:false,status:'disabled',latency:null,tools:[],allowed:[]});state.phaseTools[name]=[];count++}closeModal();log('gateway','import','ok');render();toast(count+' 件を無効状態で登録しました。')}catch{toast('正しい JSON のサーバー構成を入力してください。')}break}
+}}
+);
+function updateExport(){let fmt=$('#exportFormat')?.value,url='http://127.0.0.1:8080/mcp',data=fmt==='codex'?'[mcp_servers.muxivra]\nurl = "'+url+'"\n':JSON.stringify({[fmt==='claude'?'mcpServers':'servers']:{muxivra:{type:'http',url}}},null,2);$('#exportCode').textContent=data}
+root.addEventListener('input',e=>{let id=e.target.id,v=e.target.value;if(id==='serverSearch'||id==='toolSearch'){state[id==='serverSearch'?'search':'toolSearch']=v;render({id,pos:e.target.selectionStart})}});
+root.addEventListener('change',e=>{let x=e.target;
+if(x.id==='serverFilter'){state.filter=x.value;render()}
+else if(x.id==='toolServer'){state.toolServer=x.value;render()}
+else if(x.id==='mcpTransport'){$('#endpointLabel').textContent=x.value==='http'?'Streamable HTTP URL':'実行コマンド';$('#args').disabled=x.value==='http';$('#authenv').disabled=x.value==='stdio'}
+else if(x.id==='exportFormat')updateExport();
+else if(x.id==='phaseMode'){state.phaseMode=x.value;render()}
+else if(x.id==='phaseLimit'){state.phaseLimit=Math.max(state.phaseMode==='direct'?1:3,Math.min(128,Number(x.value)||3));render()}
+else if(x.dataset.tool){let [name,...rest]=x.dataset.tool.split('__'),s=state.servers.find(y=>y.name===name),t=rest.join('__');if(s){s.allowed=x.checked?[...new Set([...s.allowed,t])]:s.allowed.filter(y=>y!==t);log(name,'tool_policy','ok');render()}}
+else if(x.dataset.phaseTool){let [name,...rest]=x.dataset.phaseTool.split('__'),t=rest.join('__'),a=state.phaseTools[name]||[];state.phaseTools[name]=x.checked?[...new Set([...a,t])]:a.filter(y=>y!==t);render()}
+else if(x.dataset.phaseServer){let s=state.servers.find(y=>y.name===x.dataset.phaseServer);state.phaseTools[s.name]=x.checked?[...s.tools]:[];render()}
+});document.addEventListener('keydown',e=>{if(e.key==='Escape')closeModal()});
+window.hishaMcpDemo={checkAll:async()=>{await Promise.all(state.servers.filter(x=>x.enabled).map(x=>check(x.name)));toast('全サーバーの模擬確認が完了しました。');notifySummary()},show:()=>{state.page='servers';render();notifySummary()}};render();notifySummary();
+
+})();
+document.getElementById("open-mcp-settings").onclick=()=>view(3);
+document.getElementById("open-mcp-checks").onclick=()=>view(3);
+document.getElementById("check-gateway-demo").onclick=()=>window.hishaMcpDemo.checkAll();
+window.addEventListener("hisha-mcp-status",e=>{document.querySelector("#gateway-check-summary span").textContent=e.detail.registered+" 件 / 利用可能 "+e.detail.ready+" 件 / 接続失敗 "+e.detail.unavailable+" 件（模擬）"});
+if(!bridge && innerWidth>760){document.body.classList.add("side-open");document.getElementById("emblem").setAttribute("aria-expanded","true")}
+view(3);
+</script></html>
